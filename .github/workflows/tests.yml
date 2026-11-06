@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: npm test (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Afhankelijkheden installeren
+        run: npm ci
+
+      # De tests bouwen zelf de test-worker met esbuild en draaien hem in Miniflare,
+      # dus dit dekt zowel de Worker-API als het programma en artist-info.json.
+      - name: Tests draaien
+        run: npm test
