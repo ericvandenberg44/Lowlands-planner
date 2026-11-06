@@ -383,6 +383,14 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   const tooFar = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 9000 } })
   assert.equal(tooFar.status, 400)
 
+  const check = await call('/api/routes/check', { user: 'u1' })
+  assert.equal(check.status, 200)
+  const compared = check.data.rows.find((r) => r.id === 'bravo|echo')
+  assert.ok(compared, 'de zelf ingevulde overstap wordt vergeleken')
+  assert.equal(compared.userMeters, 250)
+  assert.ok(compared.mapMeters > 0, 'de kaart heeft een berekende waarde voor dezelfde overstap')
+  assert.equal(compared.diff, compared.userMeters - compared.mapMeters)
+
   const badRoute = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'alpha', minutes: 5 } })
   assert.equal(badRoute.status, 400)
   const slow = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'echo', minutes: 99 } })

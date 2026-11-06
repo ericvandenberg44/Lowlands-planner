@@ -283,6 +283,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
+    if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
     if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
@@ -504,6 +505,35 @@ async function setRoute(env, user, data) {
     .bind(id, a, b, minutes, meters, now())
     .run()
   return json({ ok: true, id, minutes, meters })
+}
+
+// Vergelijkt de afstanden die jullie zelf hebben ingevuld met de berekende
+// waarden uit de plattegrond, zodat je ziet waar de kaart niet klopt.
+async function checkRoutes(env, user) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const rows = await env.DB.prepare('SELECT * FROM routes').all()
+  const map = new Map(SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters }]))
+  const out = (rows.results || [])
+    .filter((r) => map.has(r.id) && r.meters != null)
+    .map((r) => {
+      const m = map.get(r.id)
+      const userMeters = Number(r.meters)
+      const diff = userMeters - m.meters
+      return {
+        id: r.id,
+        from: m.from,
+        to: m.to,
+        userMeters,
+        mapMeters: m.meters,
+        diff,
+        pct: m.meters ? Math.round((diff / m.meters) * 100) : 0,
+      }
+    })
+    .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))
+
+  return json({ rows: out, checked: out.length })
 }
 
 // Soort optreden. Staat op de act zelf, dus jullie zien en wijzigen hetzelfde.

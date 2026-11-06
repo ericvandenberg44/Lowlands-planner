@@ -112,6 +112,7 @@ const state = {
   kindFilter: 'alles',
   artDay: 'alles',
   artStage: 'alles',
+  routeCheck: null,
   schemaFilter: 'alles',
   scrollToNow: false,
   follow: true,
@@ -1455,7 +1456,32 @@ function plattegrondView() {
           : '<p class="hint">Nog geen afstanden ingevuld.</p>'
       }
     </div>
+
+    <div class="section-title"><b>Klopt de kaart?</b> · controle</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Vergelijkt de afstanden die jullie zelf hebben ingevuld met de berekende afstanden uit de plattegrond van 2026. Een groot verschil betekent dat de kaart daar niet klopt — of dat de gelopen route een omweg was.</p>
+      <button class="btn ghost" data-act="route-check">Controleer de kaart</button>
+      ${routeCheckView()}
+    </div>
   `
+}
+
+function routeCheckView() {
+  const rows = state.routeCheck
+  if (!rows) return ''
+  if (!rows.length) return '<p class="hint">Nog niets te vergelijken: vul eerst zelf een afstand in.</p>'
+  const big = rows.filter((r) => Math.abs(r.pct) >= 25)
+  return `<p class="hint">${rows.length} ${rows.length === 1 ? 'overstap' : 'overstappen'} vergeleken · ${
+    big.length ? `${big.length} met een groot verschil` : 'alles binnen 25%'
+  }</p>
+    <ul class="list-plain route-list">${rows
+      .map(
+        (r) =>
+          `<li><span>${esc(stageName(r.from))} ↔ ${esc(stageName(r.to))}</span><b>jij ${r.userMeters} m · kaart ${r.mapMeters} m (${r.pct > 0 ? '+' : ''}${r.pct}%)</b>${
+            Math.abs(r.pct) >= 25 ? ' <span class="tag">groot verschil</span>' : ''
+          }</li>`,
+      )
+      .join('')}</ul>`
 }
 
 function instellingenView() {
@@ -2199,6 +2225,15 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'route-check') {
+    const res = await fetch('/api/routes/check', { headers: { accept: 'application/json' } })
+    if (!res.ok) return toast('Controle mislukt')
+    const data = await res.json()
+    state.routeCheck = data.rows || []
+    render({ keepScroll: true })
+    return
+  }
+
   if (act === 'route-save') {
     const from = (document.getElementById('route-from') || {}).value || ''
     const to = (document.getElementById('route-to') || {}).value || ''
@@ -2208,6 +2243,7 @@ document.addEventListener('click', async (event) => {
     if (meters < 10 || meters > 3000) return toast('Afstand moet tussen 10 en 3000 meter zijn')
     const res = await post('/api/route', { from, to, meters })
     if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
+    state.routeCheck = null
     await fetchState(true)
     toast(`Afstand bewaard · ${walkMinutes(meters)} min lopen`)
     return
