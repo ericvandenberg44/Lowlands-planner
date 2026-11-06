@@ -4,6 +4,7 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
 
 import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
+import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
@@ -157,6 +158,21 @@ function ensureSchema(env) {
       await env.DB.prepare('INSERT OR IGNORE INTO stages (id, name, sort, kind) VALUES (?, ?, ?, ?)')
         .bind(id, name, sort, kind)
         .run()
+    }
+
+    // Loopafstanden uit de plattegrond van 2026 (zie seed-routes.js). Alleen
+    // toevoegen als die overstap nog leeg is: een zelf ingevulde afstand wint.
+    const routeSeedVersion = await setting(env, 'seed_routes_version')
+    if (routeSeedVersion !== SEED_ROUTES_VERSION) {
+      const stamp = now()
+      const statements = SEED_ROUTES.map(([id, from, to, meters, minutes]) =>
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO routes (id, from_stage, to_stage, minutes, meters, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(id, from, to, minutes, meters, stamp),
+      )
+      for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+      await setSetting(env, 'seed_routes_version', SEED_ROUTES_VERSION)
     }
 
     const rumorCount = await env.DB.prepare(`SELECT COUNT(*) AS n FROM acts WHERE edition = '2027'`).first()

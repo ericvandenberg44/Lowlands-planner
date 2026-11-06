@@ -75,6 +75,8 @@ De tab toont de **officiële plattegrond van Lowlands 2026**: `public/plattegron
 
 De indeling van **2027 is nog niet gepubliceerd**. De kaart en de podialijst eronder gelden daarom voor 2026 als oefenstand en kunnen volgend jaar afwijken; de app tekent geen verzonnen kaart en noemt 2027 nergens bevestigd.
 
+De afstanden tussen de tien podia staan er al in: 45 overstappen, berekend uit de posities op de officiële kaart van 2026 met één echte meting als ijkpunt — Heineken–Alpha is 602 meter, goed voor 0,4181 meter per pixel (`scripts/walk-distances.mjs`, de waarden staan in `src/seed-routes.js`). Adonis staat niet op de kaart en blijft dus leeg. Pas je een afstand zelf aan, dan gaat jouw waarde voor de berekende.
+
 Per podepaar vul je de **afstand in meter** in, niet de tijd. De app rekent zelf met een gemiddelde wandelsnelheid van **3 km/u** (50 meter per minuut) en toont meteen wat dat betekent: 250 meter is 5 minuten lopen. Die looptijd gebruikt Ons programma om te waarschuwen bij een te krappe overstap. Zonder ingevulde afstand zegt de app eerlijk dat de looptijd onbekend is, in plaats van te gokken.
 
 ## Wijzigingen uit de organisatie

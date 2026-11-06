@@ -365,10 +365,15 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   const route = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'alpha', minutes: 8 } })
   assert.equal(route.status, 200)
   const routes = (await state('u1')).routes
-  assert.equal(routes.length, 1)
-  assert.equal(routes[0].id, 'alpha|bravo', 'dezelfde overstap heeft één rij, ongeacht richting')
-  assert.equal(routes[0].minutes, 8)
-  assert.equal(routes[0].meters, 400, 'oude invoer in minuten wordt omgerekend naar meters')
+  const saved = routes.filter((r) => r.id === 'alpha|bravo')
+  assert.equal(saved.length, 1, 'dezelfde overstap heeft één rij, ongeacht richting')
+  assert.equal(saved[0].minutes, 8)
+  assert.equal(saved[0].meters, 400, 'oude invoer in minuten wordt omgerekend naar meters')
+  assert.ok(routes.length > 40, 'de afstanden uit de plattegrond staan als startwaarde klaar')
+  assert.ok(
+    routes.some((r) => r.id === 'heineken|lima'),
+    'een berekende overstap uit seed-routes.js staat in de lijst',
+  )
 
   const byMeters = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 250 } })
   assert.equal(byMeters.status, 200)

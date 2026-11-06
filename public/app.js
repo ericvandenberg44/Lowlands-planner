@@ -1430,7 +1430,7 @@ function plattegrondView() {
 
     <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
     <div class="card">
-      <p class="hint" style="margin-top:0">Zet hier hoe ver je tussen twee podia loopt, in meter. De app rekent met een gemiddelde wandelsnelheid van 3 km/u — ongeveer 50 meter per minuut — en waarschuwt in Ons programma als een overstap te krap is. Zonder ingevulde afstand zegt hij eerlijk dat de looptijd onbekend is.</p>
+      <p class="hint" style="margin-top:0">Zet hier hoe ver je tussen twee podia loopt, in meter. De app rekent met een gemiddelde wandelsnelheid van 3 km/u — ongeveer 50 meter per minuut — en waarschuwt in Ons programma als een overstap te krap is. Zonder ingevulde afstand zegt hij eerlijk dat de looptijd onbekend is. De afstanden hieronder zijn al berekend uit de plattegrond van 2026 (ijkpunt: Heineken–Alpha, 602 meter); vul je er zelf een in, dan telt jouw waarde.</p>
       <div class="route-form">
         <select class="field" id="route-from">
           <option value="">Van…</option>

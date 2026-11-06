@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Berekent de loopafstanden tussen alle podia uit hun posities op de officiële
-// plattegrond van Lowlands 2026. De kaart is op schaal, dus een paar bekende
-// afstanden (van Bravo naar de andere podia) is genoeg om pixels naar meters om
-// te rekenen. Zonder zo'n ijkpunt weigert dit script: het verzint geen afstanden.
+// plattegrond van Lowlands 2026. De kaart is op schaal, dus één echte afstand is
+// genoeg om pixels naar meters om te rekenen; meer metingen geven een gemiddelde.
 //
-//   node scripts/walk-distances.mjs --calibration=alpha:250,echo:180,india:300
-//   node scripts/walk-distances.mjs --scale=0.42 --table      (handmatige schaal)
-//   node scripts/walk-distances.mjs --calibration=... --json   (als JSON)
+//   node scripts/walk-distances.mjs --calibration=heineken-alpha:602
+//   node scripts/walk-distances.mjs --calibration=heineken-alpha:602,bravo-alpha:470
+//   node scripts/walk-distances.mjs --calibration=... --json
+//
+// Zonder ijkpunt weigert het script: het verzint geen afstanden.
 
 const WALK_KMH = 3
 const METERS_PER_MINUTE = (WALK_KMH * 1000) / 60
@@ -26,11 +27,9 @@ const STAGE_PX = {
   hacienda: { name: 'Hacienda', x: 1055, y: 1289 },
 }
 
-const ANCHOR = 'bravo'
-
-function distPx(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y)
-}
+const distPx = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+const round10 = (m) => Math.max(10, Math.round(m / 10) * 10)
+const walkMinutes = (meters) => Math.max(1, Math.round(meters / METERS_PER_MINUTE))
 
 function arg(name) {
   const hit = process.argv.slice(2).find((a) => a.startsWith(`--${name}=`))
@@ -42,22 +41,27 @@ function flag(name) {
   return process.argv.slice(2).includes(`--${name}`)
 }
 
-// Schaal (meter per pixel) uit bekende afstanden: kleinste kwadraten door de
-// oorsprong, dus scale = Σ(meters × pixels) / Σ(pixels²).
+// "heineken-alpha:602" → { from: 'heineken', to: 'alpha', meters: 602 }
+function parsePair(spec) {
+  const [pair, metersRaw] = spec.split(':')
+  const [from, to] = String(pair).split('-').map((s) => s.trim().toLowerCase())
+  const meters = Number(metersRaw)
+  if (!STAGE_PX[from] || !STAGE_PX[to]) throw new Error(`Onbekend podium in "${spec}"`)
+  if (from === to) throw new Error(`Zelfde podium in "${spec}"`)
+  if (!(meters > 0)) throw new Error(`Ongeldige afstand in "${spec}"`)
+  return { from, to, meters }
+}
+
+// Kleinste kwadraten door de oorsprong: scale = Σ(meters × pixels) / Σ(pixels²).
 function fitScale(pairs) {
   let num = 0
   let den = 0
-  const used = []
-  for (const [to, meters] of pairs) {
-    const px = distPx(STAGE_PX[ANCHOR], STAGE_PX[to])
-    if (!px) throw new Error(`Onbekend podium: ${to}`)
-    num += meters * px
+  for (const p of pairs) {
+    const px = distPx(STAGE_PX[p.from], STAGE_PX[p.to])
+    num += p.meters * px
     den += px * px
-    used.push({ to, meters, px, fitted: 0 })
   }
-  const scale = num / den
-  for (const u of used) u.fitted = Math.round(u.px * scale)
-  return { scale, used }
+  return num / den
 }
 
 const calibration = arg('calibration')
@@ -66,26 +70,19 @@ let scale = null
 let report = []
 
 if (calibration) {
-  const pairs = calibration
-    .split(',')
-    .map((part) => part.split(':'))
-    .map(([to, meters]) => [String(to).trim().toLowerCase(), Number(meters)])
-  for (const [to, meters] of pairs) {
-    if (!STAGE_PX[to]) throw new Error(`Onbekend podium in calibratie: ${to}`)
-    if (!(meters > 0)) throw new Error(`Ongeldige afstand voor ${to}: ${meters}`)
-  }
-  const fit = fitScale(pairs)
-  scale = fit.scale
-  report = fit.used
+  const pairs = calibration.split(',').map(parsePair)
+  scale = fitScale(pairs)
+  report = pairs.map((p) => {
+    const px = distPx(STAGE_PX[p.from], STAGE_PX[p.to])
+    const fitted = Math.round(px * scale)
+    return { ...p, px, fitted, deviation: Math.round(((fitted - p.meters) / p.meters) * 100) }
+  })
 } else if (Number.isFinite(fixedScale) && fixedScale > 0) {
   scale = fixedScale
 } else {
-  console.error('Geef een ijkpunt op: --calibration=alpha:250,echo:180 (of --scale=0.42)')
+  console.error('Geef een ijkpunt op: --calibration=heineken-alpha:602 (of --scale=0.4157)')
   process.exit(1)
 }
-
-const round10 = (m) => Math.max(10, Math.round(m / 10) * 10)
-const walkMinutes = (meters) => Math.max(1, Math.round(meters / METERS_PER_MINUTE))
 
 const ids = Object.keys(STAGE_PX).sort((a, b) => STAGE_PX[a].name.localeCompare(STAGE_PX[b].name))
 const rows = []
@@ -111,9 +108,12 @@ if (flag('json')) {
 
 console.log(`Schaal: ${scale.toFixed(4)} meter per pixel (3 km/u = ${METERS_PER_MINUTE} meter per minuut)`)
 if (report.length) {
-  console.log('IJking vanaf Bravo:')
+  console.log('IJking:')
   for (const r of report) {
-    console.log(`  Bravo → ${STAGE_PX[r.to].name}: ingevuld ${r.meters} m, kaart zegt ${r.fitted} m (${r.px.toFixed(0)} px)`)
+    const sign = r.deviation > 0 ? '+' : ''
+    console.log(
+      `  ${r.from} ↔ ${r.to}: ingevuld ${r.meters} m, kaart zegt ${r.fitted} m (${r.px.toFixed(0)} px, ${sign}${r.deviation}%)`,
+    )
   }
 }
 console.log(`\n${rows.length} overstappen:`)
