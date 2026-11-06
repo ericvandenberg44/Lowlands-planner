@@ -115,10 +115,6 @@ Het nieuws staat op het **Dashboard**, gesorteerd op publicatiedatum: het nieuws
 
 Nieuws over een ander festival is geen Lowlands-bevestiging. Zo'n bericht is wél echt nieuws (met bron), maar de samenvatting zegt erbij wat het voor Lowlands betekent.
 
-## Back-up
-
-In **Instellingen** download je één JSON-bestand met alles: edities, podia, acts (inclusief soort en muzieksoort), beoordelingen, notities, keuzes, looptijden, wijzigingen, nieuws en tips.
-
 Onderaan elk bericht staat **Waarschuw <naam>**: daarmee zet je een bel klaar bij de ander. Die ziet dan bovenaan een roze balk, een teller op het Dashboard en een kaart met de titel en een **Gezien**-knop. Met **Bel eraf** haal je de waarschuwing weer weg. Iedereen kan zelf nieuws toevoegen via **Toevoegen** (titel, soort, datum, samenvatting, bron).
 
 De acht startberichten staan in `src/seed-news.js` en komen uit het weekrapport, met de bron en publicatiedatum erbij. Ze zijn versiegestuurd (`SEED_NEWS_VERSION`): een tekstcorrectie werkt bestaande rijen bij zonder de vlag "belangrijk" te wissen.
@@ -133,31 +129,68 @@ Inloggen gaat met Sign in with Freebuff. Daarna is eenmalig de **huiscode** nodi
 
 ## Lokaal draaien
 
-Node staat projectlokaal in `.tools/` (niet in versiebeheer).
+Nodig: **Node 22** en npm. In deze werkomgeving staat Node projectlokaal in `.tools/` (buiten versiebeheer); heb je zelf Node 22 staan, dan kun je die regel overslaan.
 
 ```bash
 export PATH="$PWD/.tools/node-v22.23.4-win-x64:$PATH"
 npm install
-npm run build
-npx wrangler dev --port 8787
+npm run build      # bundelt src/worker.js naar dist/worker.js
+npm run dev        # wrangler dev op http://localhost:8787
 ```
 
-Lokale login gebruikt de development-client met `APP_ORIGIN=http://localhost:8787` (zie `wrangler.jsonc`).
+`npm run dev` start een volledige lokale omgeving:
+
+- **De app** op http://localhost:8787. De bestanden uit `public/` worden rechtstreeks geserveerd, dus een wijziging in `app.js` of `styles.css` is na herladen zichtbaar.
+- **Een lokale D1-database** in `.wrangler/state/`. Bij de eerste start maakt de Worker het schema aan en vult hij de oefenstand van 2026 (254 acts), de podia en het nieuws.
+- **Lokale login** via de development-client: `APP_ORIGIN` staat in `wrangler.jsonc` op `http://localhost:8787`. Na het inloggen vraagt de app eenmalig de huiscode `biddinghuizen2027`.
+
+Om met twee accounts te testen: log lokaal uit en log opnieuw in met het tweede account — beide werken op dezelfde lokale database. Opnieuw beginnen met een lege database doet je door de dev-server te stoppen, `.wrangler/state/` te verwijderen en opnieuw te starten.
+
+Werk je aan de client, hoog dan bij een nieuwe versie de cachenaam in `public/sw.js` op (`ll27-v…`). Zonder dat blijft de oude versie op je telefoon staan, ook na herladen.
 
 ## Tests
 
 ```bash
 export PATH="$PWD/.tools/node-v22.23.4-win-x64:$PATH"
-node --test test/program.test.js test/api.test.js
+npm test
 ```
 
-- `program.test.js` — parsing en wijzigingsdetectie.
-- `api.test.js` — de volledige API in workerd met twee gesimuleerde accounts (inloggen, beoordelen, notities, keuzes, looptijden, importeren, wijzigingen, per-account gelezen-status, CSRF, export).
+Dat draait **46 tests** uit drie bestanden:
+
+- `program.test.js` — het inlezen van de programmering (CSV en JSON), het herkennen van nieuwe, gewijzigde en geschrapte acts, en de categorienormalisatie.
+- `artist-info.test.js` — de vorm van `public/artist-info.json`: alleen acts uit de oefenstand, en per blok een bron met de juiste vorm (Wikipedia-link, YouTube-id van 11 tekens, Spotify-id van 22 tekens).
+- `api.test.js` — de volledige API in workerd via Miniflare, met twee gesimuleerde accounts: inloggen met de huiscode, beoordelen, notities, keuzes, afstanden, importeren, wijzigingen, per-account gelezen-status, CSRF en de export.
+
+De tests bouwen de Worker zelf met esbuild (`test/build-test-worker.mjs`) en draaien hem in een echte workerd, dus ze testen dezelfde code die naar productie gaat. De workflow in `.github/workflows/tests.yml` draait `npm test` bij elke push en pull request op Node 22.
 
 ## Deployen
+
+Er zijn twee routes: via Freebuff Sites (zo draait deze app) of op je eigen Cloudflare-account.
+
+### Via Freebuff Sites
 
 ```bash
 npm run build
 ```
 
-Daarna `deploy.json` gebruiken met de Sites-deployer. De D1-database (`DB`) is gekoppeld in `wrangler.jsonc`; in de hosted omgeving staat dezelfde binding.
+Daarna `deploy.json` aanbieden aan de Sites-deployer: die uploadt `dist/worker.js` als Worker en `public/` als statische assets. De D1-binding heet `DB` en staat in `wrangler.jsonc`; in de hosted omgeving wordt dezelfde binding gebruikt. De inlogvariabelen (`FREEBUFF_CLIENT_ID`, `FREEBUFF_ISSUER`, `APP_ORIGIN`) vult het platform daar in — zet die niet zelf in de repo.
+
+Preview en productie zijn aparte omgevingen met elk hun eigen database. Werk eerst in preview en publiceer pas als het daar werkt.
+
+### Op je eigen Cloudflare-account
+
+```bash
+npx wrangler login
+npx wrangler d1 create lowlands-planner     # geeft een database_id
+# zet die id in wrangler.jsonc bij d1_databases[0].database_id
+npm run build
+npx wrangler deploy
+```
+
+Het schema en de oefendata worden bij de eerste request aangemaakt, dus migraties draaien is niet nodig. Wat je zelf moet regelen:
+
+- **Een eigen OIDC-client.** De client-id in `wrangler.jsonc` hoort bij de Freebuff-omgeving en werkt alleen met de bijbehorende origin. Voor een eigen domein heb je een eigen client nodig; zonder die client kun je niet inloggen.
+- **`APP_ORIGIN`** op je eigen origin zetten, bijvoorbeeld `https://planner.example.com`.
+- **De huiscode** staat in `src/worker.js` (`JOIN_CODE`); pas die aan als je een andere wilt.
+
+Deze route is hier niet gedraaid — de app in deze repo draait op Freebuff Sites — dus reken bij de eerste eigen deploy op wat uitzoekwerk.
