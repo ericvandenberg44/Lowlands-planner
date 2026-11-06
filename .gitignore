@@ -1,0 +1,9 @@
+.tools/
+node_modules/
+dist/
+.dev.vars
+*.log
+.wrangler/
+.freebuff/
+scripts/.cache/
+test/.test-worker.js

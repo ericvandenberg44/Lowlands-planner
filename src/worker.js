@@ -1,0 +1,898 @@
+// Lowlands 2027 Planner — gedeelde festivalplanner voor twee personen.
+// Cloudflare Worker + D1 + Sign in with Freebuff.
+import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
+
+import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
+import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
+import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
+
+// Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
+const EDITIONS = {
+  '2026': {
+    id: 'll2026',
+    edition: '2026',
+    name: 'Lowlands 2026',
+    startDate: '2026-08-21',
+    endDate: '2026-08-23',
+    location: 'Biddinghuizen',
+  },
+  '2027': {
+    id: 'll2027',
+    edition: '2027',
+    name: 'Lowlands 2027',
+    startDate: '2027-08-20',
+    endDate: '2027-08-22',
+    location: 'Biddinghuizen',
+  },
+}
+
+const DEFAULT_EDITION = '2026'
+
+// Huiscode: houdt vreemde bezoekers buiten. Eenmalig per account nodig.
+const JOIN_CODE = 'biddinghuizen2027'
+
+// Kandidaten uit het weekrapport: nadrukkelijk GERUCHT, zonder dag of tijd.
+const SEED_ACTS = [
+  {
+    id: 'rumor-aguilera',
+    name: 'Christina Aguilera',
+    genre: 'pop / r&b',
+    country: 'VS',
+    status: 'rumor',
+    source: 'https://festileaks.com/2026/11/christina-aguilera-naar-pools-festival-in-augustus-kanshebber-lowlands-2027/',
+  },
+  {
+    id: 'rumor-tovelo',
+    name: 'Tove Lo',
+    genre: 'elektropop',
+    country: 'Zweden',
+    status: 'rumor',
+    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
+  },
+  {
+    id: 'rumor-kushner',
+    name: 'David Kushner',
+    genre: 'indie folk',
+    country: 'VS',
+    status: 'rumor',
+    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
+  },
+  {
+    id: 'rumor-katseye',
+    name: 'KATSEYE',
+    genre: 'pop',
+    country: 'internationaal',
+    status: 'rumor',
+    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
+  },
+]
+
+let auth
+let app
+let schemaReady
+
+function setup(env) {
+  // Alleen voor lokale ontwikkeling op loopback; nooit voor de deployed origin.
+  const isLoopback = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.APP_ORIGIN || '')
+  auth ??= createFreebuffAuth({
+    clientId: env.FREEBUFF_CLIENT_ID,
+    issuer: env.FREEBUFF_ISSUER,
+    baseUrl: env.APP_ORIGIN,
+    ...(isLoopback ? { allowInsecureLocalhost: true } : {}),
+  })
+  const signedIn = auth
+  app ??= signedIn.wrap(async (request, env) => {
+    const url = new URL(request.url)
+    if (url.pathname.startsWith('/api/')) return handleApi(request, env, url, signedIn)
+    return env.ASSETS.fetch(request)
+  })
+  return app
+}
+
+export default {
+  fetch(request, env) {
+    return setup(env)(request, env)
+  },
+}
+
+/* ---------------------------------- schema --------------------------------- */
+
+function ensureSchema(env) {
+  schemaReady ??= (async () => {
+    const ddl = [
+      `CREATE TABLE IF NOT EXISTS festival (id TEXT PRIMARY KEY, name TEXT, start_date TEXT, end_date TEXT)`,
+      `CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, name TEXT, sort INTEGER, kind TEXT)`,
+      `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, joined_at TEXT, last_seen_change INTEGER DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS acts (id TEXT PRIMARY KEY, name TEXT, genre TEXT, country TEXT, day INTEGER, start_min INTEGER, end_min INTEGER, stage_id TEXT, status TEXT, source_url TEXT, cancelled INTEGER DEFAULT 0, updated_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS ratings (user_id TEXT, act_id TEXT, score INTEGER, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
+      `CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, act_id TEXT, act_name TEXT, kind TEXT, detail TEXT, created_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
+      `CREATE TABLE IF NOT EXISTS news (id TEXT PRIMARY KEY, title TEXT, summary TEXT, kind TEXT, published_at TEXT, source_url TEXT, source_label TEXT, edition TEXT, important INTEGER DEFAULT 0, flagged_by TEXT, flagged_at TEXT, added_by TEXT, created_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS news_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, news_id TEXT, user_id TEXT, created_at TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_acts_day ON acts (day, start_min)`,
+      `CREATE INDEX IF NOT EXISTS idx_news_date ON news (published_at)`,
+      `CREATE TABLE IF NOT EXISTS choices (act_id TEXT PRIMARY KEY, status TEXT, updated_by TEXT, updated_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS notes (user_id TEXT, act_id TEXT, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
+      `CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, from_stage TEXT, to_stage TEXT, minutes INTEGER, meters INTEGER, updated_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS tips (id INTEGER PRIMARY KEY AUTOINCREMENT, from_user TEXT, to_user TEXT, act_id TEXT, message TEXT, created_at TEXT, read_at TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_tips_act ON tips (act_id)`,
+    ]
+    for (const sql of ddl) await env.DB.prepare(sql).run()
+
+    // Migraties voor bestaande databases: elke act en melding hoort bij een editie.
+    for (const sql of [
+      'ALTER TABLE acts ADD COLUMN edition TEXT',
+      'ALTER TABLE acts ADD COLUMN kind TEXT',
+      'ALTER TABLE changes ADD COLUMN edition TEXT',
+      'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
+      'ALTER TABLE routes ADD COLUMN meters INTEGER',
+    ]) {
+      try {
+        await env.DB.prepare(sql).run()
+      } catch {
+        // kolom bestaat al
+      }
+    }
+    await env.DB.prepare(`UPDATE acts SET edition = '2027' WHERE edition IS NULL`).run()
+    await env.DB.prepare(`UPDATE changes SET edition = '2027' WHERE edition IS NULL`).run()
+    // Looptijden van vóór de afstand-invoer omrekenen naar meters (3 km/u).
+    try {
+      await env.DB.prepare('UPDATE routes SET meters = minutes * 50 WHERE meters IS NULL').run()
+    } catch {
+      // geen routes-tabel in deze omgeving
+    }
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_acts_edition ON acts (edition, day, start_min)').run()
+
+    for (const edition of Object.values(EDITIONS)) {
+      await env.DB.prepare('INSERT OR IGNORE INTO festival (id, name, start_date, end_date) VALUES (?, ?, ?, ?)')
+        .bind(edition.id, edition.name, edition.startDate, edition.endDate)
+        .run()
+    }
+
+    await env.DB.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+      .bind('active_edition', DEFAULT_EDITION)
+      .run()
+
+    for (const [id, name, sort, kind] of STAGES) {
+      await env.DB.prepare('INSERT OR IGNORE INTO stages (id, name, sort, kind) VALUES (?, ?, ?, ?)')
+        .bind(id, name, sort, kind)
+        .run()
+    }
+
+    const rumorCount = await env.DB.prepare(`SELECT COUNT(*) AS n FROM acts WHERE edition = '2027'`).first()
+    if (!rumorCount || Number(rumorCount.n) === 0) {
+      for (const act of SEED_ACTS) {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
+           VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
+        )
+          .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
+          .run()
+      }
+    }
+
+    // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).
+    // Op id bijwerken, zodat een correctie in de seed bestaande rijen repareert zonder
+    // beoordelingen te verliezen.
+    const seedVersion = await setting(env, 'seed_2026_version')
+    if (seedVersion !== SEED_2026_VERSION) {
+      const stamp = now()
+      const statements = SEED_2026.map((act) =>
+        env.DB.prepare(
+          `INSERT INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
+           VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, '2026')
+           ON CONFLICT (id) DO UPDATE SET name = excluded.name, day = excluded.day, start_min = excluded.start_min,
+             end_min = excluded.end_min, stage_id = excluded.stage_id, status = excluded.status,
+             source_url = excluded.source_url, kind = COALESCE(acts.kind, excluded.kind),
+             genre = COALESCE(acts.genre, excluded.genre), cancelled = 0, updated_at = excluded.updated_at`,
+        ).bind(act.id, act.name, act.genre, act.kind, act.day, act.start, act.end, act.stageId, act.status, act.source, stamp),
+      )
+      for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+      await setSetting(env, 'seed_2026_version', SEED_2026_VERSION)
+    }
+
+    // Categorieën zoals Lowlands ze zelf op lowlands.nl/acts gebruikt. Oude waarden
+    // uit eerdere versies worden eenmalig omgezet, zodat oude data blijft werken.
+    for (const [from, to] of [
+      ['dj', 'muziek'],
+      ['cabaret', 'comedie'],
+      ['stand-up', 'comedie'],
+      ['theater', 'theater-dans'],
+      ['dans', 'theater-dans'],
+      ['overig', 'specials'],
+    ]) {
+      await env.DB.prepare('UPDATE acts SET kind = ? WHERE kind = ?').bind(to, from).run()
+    }
+
+    // Acts zonder geldig soort (bijvoorbeeld uit een oude import) blijven eerlijk
+    // "onbekend": de app vult niets in wat niet uit een bron komt.
+    await env.DB.prepare(
+      `UPDATE acts SET kind = 'onbekend' WHERE kind IS NULL OR kind NOT IN ('muziek', 'comedie', 'wetenschap', 'theater-dans', 'film', 'kunst', 'specials', 'talks', 'literatuur', 'onbekend')`,
+    ).run()
+
+    // Nieuws en geruchten met bron en publicatiedatum. Bijwerken op id, zodat een
+    // correctie in de tekst de vlag "belangrijk" van de gebruikers niet wist.
+    const newsVersion = await setting(env, 'seed_news_version')
+    if (newsVersion !== SEED_NEWS_VERSION) {
+      const stamp = now()
+      const statements = SEED_NEWS.map((item) =>
+        env.DB.prepare(
+          `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
+           ON CONFLICT (id) DO UPDATE SET title = excluded.title, summary = excluded.summary, kind = excluded.kind,
+             published_at = excluded.published_at, source_url = excluded.source_url, source_label = excluded.source_label,
+             edition = excluded.edition`,
+        ).bind(
+          item.id,
+          item.title,
+          item.summary,
+          item.kind,
+          item.publishedAt,
+          item.sourceUrl,
+          item.sourceLabel || null,
+          item.edition || null,
+          stamp,
+        ),
+      )
+      await env.DB.batch(statements)
+      await setSetting(env, 'seed_news_version', SEED_NEWS_VERSION)
+    }
+  })().catch((err) => {
+    schemaReady = undefined
+    throw err
+  })
+  return schemaReady
+}
+
+/* ---------------------------------- api ----------------------------------- */
+
+async function handleApi(request, env, url, signedIn) {
+  await ensureSchema(env)
+
+  const user = await signedIn.getUser(request)
+  if (!user) return json({ error: 'Sign in required' }, 401)
+
+  const mutating = request.method !== 'GET' && request.method !== 'HEAD'
+  if (mutating && !isSameOriginRequest(request, env.APP_ORIGIN)) {
+    return new Response('Forbidden', { status: 403 })
+  }
+
+  const path = url.pathname
+
+  try {
+    if (path === '/api/state' && request.method === 'GET') return await getState(env, user)
+    if (path === '/api/join' && request.method === 'POST') return await join(env, user, await body(request))
+    if (path === '/api/profile' && request.method === 'POST') return await profile(env, user, await body(request))
+    if (path === '/api/rating' && request.method === 'POST') return await rate(env, user, await body(request))
+    if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
+    if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
+    if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
+    if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
+    if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
+    if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
+    if (path === '/api/program/preview' && request.method === 'POST') return await previewProgram(env, await body(request))
+    if (path === '/api/program/apply' && request.method === 'POST') return await applyProgram(env, await body(request))
+    if (path === '/api/changes/seen' && request.method === 'POST') return await markSeen(env, user, await body(request))
+    if (path === '/api/edition' && request.method === 'POST') return await switchEdition(env, user, await body(request))
+    if (path === '/api/news' && request.method === 'POST') return await addNews(env, user, await body(request))
+    if (path === '/api/news/important' && request.method === 'POST') return await flagNews(env, user, await body(request))
+    if (path === '/api/news/seen' && request.method === 'POST') return await markNewsSeen(env, user, await body(request))
+    if (path === '/api/export' && request.method === 'GET') return await exportAll(env)
+    return json({ error: 'Not found' }, 404)
+  } catch (err) {
+    // Geen cookies, tokens of headers loggen.
+    console.error('api error', path, err && err.message)
+    return json({ error: 'Server error' }, 500)
+  }
+}
+
+async function getState(env, user) {
+  const me = await env.DB.prepare('SELECT id, name, last_seen_change, last_seen_alert FROM users WHERE id = ?')
+    .bind(user.sub)
+    .first()
+  const active = await activeEdition(env)
+  const festival = EDITIONS[active]
+  const stages = await env.DB.prepare('SELECT * FROM stages ORDER BY sort').all()
+  const acts = await env.DB.prepare(
+    'SELECT * FROM acts WHERE edition = ? ORDER BY CASE WHEN day IS NULL THEN 1 ELSE 0 END, day, start_min, name',
+  )
+    .bind(active)
+    .all()
+  const users = await env.DB.prepare('SELECT id, name FROM users ORDER BY joined_at').all()
+  const ratings = await env.DB.prepare('SELECT user_id, act_id, score, note, updated_at FROM ratings').all()
+  const lastSeen = me ? Number(me.last_seen_change || 0) : 0
+  const changes = await env.DB.prepare('SELECT * FROM changes WHERE edition = ? ORDER BY id DESC LIMIT 60')
+    .bind(active)
+    .all()
+  const news = await env.DB.prepare(
+    'SELECT * FROM news ORDER BY COALESCE(published_at, substr(created_at, 1, 10)) DESC, created_at DESC, title',
+  ).all()
+  const alerts = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
+  const lastSeenAlert = me ? Number(me.last_seen_alert || 0) : 0
+  const choices = await env.DB.prepare('SELECT * FROM choices').all()
+  const notes = await env.DB.prepare('SELECT * FROM notes').all()
+  const routes = await env.DB.prepare('SELECT * FROM routes').all()
+  const tips = await env.DB.prepare('SELECT * FROM tips ORDER BY id DESC LIMIT 200').all()
+
+  const options = []
+  for (const edition of Object.values(EDITIONS)) {
+    const counts = await env.DB.prepare(
+      `SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'confirmed' AND day IS NOT NULL AND cancelled = 0 THEN 1 ELSE 0 END) AS confirmed
+       FROM acts WHERE edition = ?`,
+    )
+      .bind(edition.edition)
+      .first()
+    options.push({
+      id: edition.edition,
+      name: edition.name,
+      startDate: edition.startDate,
+      endDate: edition.endDate,
+      acts: Number((counts && counts.n) || 0),
+      confirmed: Number((counts && counts.confirmed) || 0),
+    })
+  }
+
+  return json(
+    {
+      festival,
+      edition: { active, options, pendingSwitch: await pendingSwitchInfo(env, active) },
+      me: me ? { id: me.id, name: me.name, lastSeenChange: lastSeen, lastSeenAlert } : null,
+      users: users.results || [],
+      stages: stages.results || [],
+      acts: acts.results || [],
+      ratings: ratings.results || [],
+      choices: choices.results || [],
+      notes: notes.results || [],
+      routes: routes.results || [],
+      tips: tips.results || [],
+      changes: (changes.results || []).map((c) => ({ ...c, isNew: Number(c.id) > lastSeen })),
+      news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
+      newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
+      serverTime: now(),
+    },
+    200,
+  )
+}
+
+async function join(env, user, data) {
+  const code = String(data.code || '').trim().toLowerCase()
+  if (code !== JOIN_CODE) return json({ error: 'Onjuiste huiscode' }, 403)
+  const name = cleanName(data.name)
+  if (!name) return json({ error: 'Vul je naam in' }, 400)
+
+  const existing = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (existing) {
+    await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.sub).run()
+  } else {
+    await env.DB.prepare('INSERT INTO users (id, name, joined_at, last_seen_change) VALUES (?, ?, ?, 0)')
+      .bind(user.sub, name, now())
+      .run()
+  }
+  return json({ ok: true, name })
+}
+
+async function profile(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+  const name = cleanName(data.name)
+  if (!name) return json({ error: 'Vul je naam in' }, 400)
+  await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.sub).run()
+  return json({ ok: true, name })
+}
+
+async function rate(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const score = Number(data.score)
+  if (!actId) return json({ error: 'actId ontbreekt' }, 400)
+  if (!Number.isInteger(score) || score < 0 || score > 5) return json({ error: 'Ongeldige score' }, 400)
+
+  const act = await env.DB.prepare('SELECT id FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  const note = typeof data.note === 'string' ? data.note.slice(0, 280) : null
+
+  if (score === 0) {
+    await env.DB.prepare('DELETE FROM ratings WHERE user_id = ? AND act_id = ?').bind(user.sub, actId).run()
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO ratings (user_id, act_id, score, note, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, act_id) DO UPDATE SET score = excluded.score, note = excluded.note, updated_at = excluded.updated_at`,
+    )
+      .bind(user.sub, actId, score, note, now())
+      .run()
+  }
+  return json({ ok: true })
+}
+
+// Notitie per gebruiker per act. Los van de beoordeling, zodat een notitie
+// blijft staan als iemand zijn score nog niet heeft gezet of weer wist.
+async function setNote(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const act = await env.DB.prepare('SELECT id FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  const note = String(data.note || '').trim().slice(0, 280)
+  if (!note) {
+    await env.DB.prepare('DELETE FROM notes WHERE user_id = ? AND act_id = ?').bind(user.sub, actId).run()
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO notes (user_id, act_id, note, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (user_id, act_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at`,
+    )
+      .bind(user.sub, actId, note, now())
+      .run()
+  }
+  return json({ ok: true, note })
+}
+
+// Gedeelde keuze per optreden: samen, een van beiden alleen, apart of overslaan.
+const CHOICE_STATUS = new Set(['', 'samen', 'eric', 'guusje', 'apart', 'overslaan'])
+
+async function setChoice(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const status = String(data.status || '')
+  if (!CHOICE_STATUS.has(status)) return json({ error: 'Onbekende keuze' }, 400)
+
+  const act = await env.DB.prepare('SELECT id FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  if (!status) {
+    await env.DB.prepare('DELETE FROM choices WHERE act_id = ?').bind(actId).run()
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO choices (act_id, status, updated_by, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (act_id) DO UPDATE SET status = excluded.status, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    )
+      .bind(actId, status, user.sub, now())
+      .run()
+  }
+  return json({ ok: true, status })
+}
+
+// Looptijd tussen twee podia, door de gebruikers zelf ingesteld. Zonder 
+// ingevulde tijd blijft de app eerlijk: dan is de overstap onbekend.
+async function setRoute(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const from = String(data.from || '')
+  const to = String(data.to || '')
+  // De invoer is de afstand; de looptijd volgt uit 3 km/u, dus 50 meter per minuut.
+  const givenMeters = Number(data.meters)
+  const givenMinutes = Number(data.minutes)
+  let meters
+  if (Number.isFinite(givenMeters) && givenMeters > 0) meters = Math.round(givenMeters / 10) * 10
+  else if (Number.isFinite(givenMinutes) && givenMinutes > 0) meters = Math.round(givenMinutes * 50)
+  if (!from || !to || from === to) return json({ error: 'Kies twee verschillende podia' }, 400)
+  if (!Number.isInteger(meters) || meters < 10 || meters > 3000) return json({ error: 'Afstand moet tussen 10 en 3000 meter zijn' }, 400)
+  const minutes = Math.max(1, Math.round(meters / 50))
+
+  const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
+  if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
+
+  const [a, b] = [from, to].sort()
+  const id = `${a}|${b}`
+  await env.DB.prepare(
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, updated_at = excluded.updated_at`,
+  )
+    .bind(id, a, b, minutes, meters, now())
+    .run()
+  return json({ ok: true, id, minutes, meters })
+}
+
+// Soort optreden. Staat op de act zelf, dus jullie zien en wijzigen hetzelfde.
+const ACT_KINDS = new Set([
+  'muziek',
+  'comedie',
+  'wetenschap',
+  'theater-dans',
+  'film',
+  'kunst',
+  'specials',
+  'talks',
+  'literatuur',
+  'onbekend',
+])
+
+async function setActKind(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const kind = String(data.kind || '')
+  if (!ACT_KINDS.has(kind)) return json({ error: 'Onbekend soort optreden' }, 400)
+
+  const act = await env.DB.prepare('SELECT id FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  await env.DB.prepare('UPDATE acts SET kind = ?, updated_at = ? WHERE id = ?').bind(kind, now(), actId).run()
+  return json({ ok: true, kind })
+}
+
+// Een tip is een kort bericht van jou aan je maatje over één act. Er is één
+// ontvanger: de app is voor jullie tweeën.
+async function sendTip(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const act = await env.DB.prepare('SELECT id, name FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  const other = await env.DB.prepare('SELECT id FROM users WHERE id <> ? ORDER BY joined_at LIMIT 1')
+    .bind(user.sub)
+    .first()
+  if (!other) return json({ error: 'Guusje doet nog niet mee' }, 400)
+
+  const message = String(data.message || '').trim().slice(0, 200)
+  if (!message) return json({ error: 'Schrijf eerst een tip' }, 400)
+
+  await env.DB.prepare('INSERT INTO tips (from_user, to_user, act_id, message, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(user.sub, other.id, actId, message, now())
+    .run()
+  return json({ ok: true })
+}
+
+// Gelezen markeren: per act (als je het detailpaneel opent) of alles in één keer.
+async function readTips(env, user, data) {
+  const actId = String(data.actId || '')
+  const stamp = now()
+  if (actId) {
+    await env.DB.prepare('UPDATE tips SET read_at = ? WHERE to_user = ? AND act_id = ? AND read_at IS NULL')
+      .bind(stamp, user.sub, actId)
+      .run()
+  } else {
+    await env.DB.prepare('UPDATE tips SET read_at = ? WHERE to_user = ? AND read_at IS NULL')
+      .bind(stamp, user.sub)
+      .run()
+  }
+  return json({ ok: true })
+}
+
+async function markSeen(env, user, data) {
+  const upTo = Number(data.upTo)
+  if (!Number.isInteger(upTo) || upTo < 0) return json({ error: 'Ongeldige waarde' }, 400)
+  await env.DB.prepare('UPDATE users SET last_seen_change = MAX(last_seen_change, ?) WHERE id = ?')
+    .bind(upTo, user.sub)
+    .run()
+  return json({ ok: true })
+}
+
+async function exportAll(env) {
+  const [festival, stages, users, acts, ratings, notes, choices, routes, changes, news, newsAlerts, tips] = await Promise.all([
+    env.DB.prepare('SELECT * FROM festival').all(),
+    env.DB.prepare('SELECT * FROM stages ORDER BY sort').all(),
+    env.DB.prepare('SELECT id, name FROM users').all(),
+    env.DB.prepare('SELECT * FROM acts ORDER BY day, start_min').all(),
+    env.DB.prepare('SELECT * FROM ratings').all(),
+    env.DB.prepare('SELECT * FROM notes ORDER BY updated_at').all(),
+    env.DB.prepare('SELECT * FROM choices ORDER BY updated_at').all(),
+    env.DB.prepare('SELECT * FROM routes ORDER BY minutes').all(),
+    env.DB.prepare('SELECT * FROM changes ORDER BY id').all(),
+    env.DB.prepare('SELECT * FROM news ORDER BY published_at DESC, created_at DESC').all(),
+    env.DB.prepare('SELECT * FROM news_alerts ORDER BY id').all(),
+    env.DB.prepare('SELECT * FROM tips ORDER BY id').all(),
+  ])
+  return json({
+    exportedAt: now(),
+    festival: festival.results,
+    stages: stages.results,
+    users: users.results,
+    acts: acts.results,
+    ratings: ratings.results,
+    notes: notes.results,
+    choices: choices.results,
+    routes: routes.results,
+    changes: changes.results,
+    news: news.results,
+    newsAlerts: newsAlerts.results,
+    tips: tips.results,
+  })
+}
+
+/* ------------------------------ nieuws & geruchten ------------------------- */
+
+// Nieuws toevoegen: titel is verplicht, een bron mag leeg zijn maar wordt dan ook
+// niet als link getoond. Alleen http(s)-links, zodat er geen javascript: in de app komt.
+async function addNews(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const title = String(data.title || '').trim().slice(0, 120)
+  if (!title) return json({ error: 'Vul een titel in' }, 400)
+
+  const kind = data.kind === 'gerucht' ? 'gerucht' : 'nieuws'
+  const publishedAt = dateOnly(data.publishedAt) || now().slice(0, 10)
+  const edition = EDITIONS[String(data.edition || '')] ? String(data.edition) : null
+  const sourceUrl = safeUrl(data.sourceUrl)
+  const summary = String(data.summary || '').trim().slice(0, 800) || null
+  const id = 'news-' + crypto.randomUUID()
+  const stamp = now()
+
+  await env.DB.prepare(
+    `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?)`,
+  )
+    .bind(id, title, summary, kind, publishedAt, sourceUrl, sourceName(data.sourceLabel, sourceUrl), edition, user.sub, stamp)
+    .run()
+
+  if (data.important) await setImportant(env, user, id, true)
+  return json({ ok: true, id })
+}
+
+// "Waarschuw je maatje": de vlag zet een melding klaar bij de ander. Alleen bij een
+// overgang van uit naar aan, zodat opnieuw opslaan geen tweede bel oplevert.
+async function flagNews(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '')
+  const row = await env.DB.prepare('SELECT id, important FROM news WHERE id = ?').bind(id).first()
+  if (!row) return json({ error: 'Onbekend nieuwsbericht' }, 404)
+
+  const important = Boolean(data.important)
+  if (Boolean(Number(row.important)) !== important) await setImportant(env, user, id, important)
+  return json({ ok: true, important })
+}
+
+async function setImportant(env, user, id, important) {
+  await env.DB.prepare('UPDATE news SET important = ?, flagged_by = ?, flagged_at = ? WHERE id = ?')
+    .bind(important ? 1 : 0, important ? user.sub : null, important ? now() : null, id)
+    .run()
+  if (important) {
+    await env.DB.prepare('INSERT INTO news_alerts (news_id, user_id, created_at) VALUES (?, ?, ?)')
+      .bind(id, user.sub, now())
+      .run()
+  } else {
+    // Bel eraf: dan mag de melding ook niet meer in de balk staan.
+    await env.DB.prepare('DELETE FROM news_alerts WHERE news_id = ?').bind(id).run()
+  }
+}
+
+async function markNewsSeen(env, user, data) {
+  const upTo = Number(data.upTo)
+  if (!Number.isInteger(upTo) || upTo < 0) return json({ error: 'Ongeldige waarde' }, 400)
+  await env.DB.prepare('UPDATE users SET last_seen_alert = MAX(COALESCE(last_seen_alert, 0), ?) WHERE id = ?')
+    .bind(upTo, user.sub)
+    .run()
+  return json({ ok: true })
+}
+
+/* ----------------------------- programma-import ---------------------------- */
+
+async function previewProgram(env, data) {
+  const edition = await resolveEdition(env, data.edition)
+  const parsed = parseProgram(data.text)
+  const existing = await env.DB.prepare('SELECT * FROM acts WHERE edition = ?').bind(edition).all()
+  const diff = diffProgram(existing.results || [], parsed.rows, {
+    labels: dayLabels(EDITIONS[edition]),
+    mode: importMode(data),
+  })
+  return json({ ok: true, edition, mode: importMode(data), ...summarize(diff), errors: parsed.errors })
+}
+
+async function applyProgram(env, data) {
+  const edition = await resolveEdition(env, data.edition)
+  const parsed = parseProgram(data.text)
+  if (parsed.rows.length === 0) return json({ error: 'Geen geldige regels gevonden', errors: parsed.errors }, 400)
+
+  const existing = await env.DB.prepare('SELECT * FROM acts WHERE edition = ?').bind(edition).all()
+  const diff = diffProgram(existing.results || [], parsed.rows, {
+    labels: dayLabels(EDITIONS[edition]),
+    mode: importMode(data),
+  })
+  const stamp = now()
+  const statements = []
+
+  for (const row of diff.added) {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO acts (id, name, genre, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'onbekend')`,
+      ).bind(
+        crypto.randomUUID(),
+        row.name,
+        row.genre,
+        row.country,
+        row.day,
+        row.start,
+        row.end,
+        row.stageId,
+        row.status,
+        row.source,
+        stamp,
+        edition,
+      ),
+    )
+  }
+
+  for (const upd of diff.updated) {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE acts SET name = ?, genre = ?, country = ?, day = ?, start_min = ?, end_min = ?, stage_id = ?, status = ?, source_url = ?, cancelled = 0, updated_at = ? WHERE id = ?`,
+      ).bind(
+        upd.row.name,
+        upd.row.genre,
+        upd.row.country,
+        upd.row.day,
+        upd.row.start,
+        upd.row.end,
+        upd.row.stageId,
+        upd.row.status,
+        upd.row.source,
+        stamp,
+        upd.act.id,
+      ),
+    )
+  }
+
+  for (const gone of diff.removed) {
+    statements.push(env.DB.prepare('UPDATE acts SET cancelled = 1, updated_at = ? WHERE id = ?').bind(stamp, gone.id))
+  }
+
+  for (const change of diff.changes) {
+    statements.push(
+      env.DB.prepare('INSERT INTO changes (act_id, act_name, kind, detail, created_at, edition) VALUES (?, ?, ?, ?, ?, ?)').bind(
+        change.actId,
+        change.actName,
+        change.kind,
+        change.detail,
+        stamp,
+        edition,
+      ),
+    )
+  }
+
+  if (statements.length === 0) return json({ ok: true, ...summarize(diff), applied: 0 })
+
+  await env.DB.batch(statements)
+  return json({ ok: true, edition, mode: importMode(data), ...summarize(diff), applied: statements.length })
+}
+
+// Standaard aanvullen: een gedeeltelijke mededeling van de organisatie mag nooit
+// de rest van het schema afgelasten.
+function importMode(data) {
+  return data.mode === 'replace' ? 'replace' : 'merge'
+}
+
+/* --------------------------------- edities -------------------------------- */
+
+async function switchEdition(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  // "Nog even bij 2026 blijven": de vraag komt terug zodra er méér namen zijn.
+  if (data.dismissSwitch) {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM acts WHERE edition = '2027' AND status = 'confirmed' AND day IS NOT NULL AND cancelled = 0`,
+    ).first()
+    await setSetting(env, 'dismissed_switch', String(Number((row && row.n) || 0)))
+    return json({ ok: true, dismissed: true })
+  }
+
+  const id = String(data.edition || '')
+  if (!EDITIONS[id]) return json({ error: 'Onbekende editie' }, 400)
+  await setSetting(env, 'active_edition', id)
+  return json({ ok: true, active: id })
+}
+
+async function pendingSwitchInfo(env, active) {
+  if (active !== '2026') return null
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM acts WHERE edition = '2027' AND status = 'confirmed' AND day IS NOT NULL AND cancelled = 0`,
+  ).first()
+  const count = Number((row && row.n) || 0)
+  if (!count) return null
+  const dismissed = Number((await setting(env, 'dismissed_switch')) || 0)
+  if (count <= dismissed) return null
+
+  const first = await env.DB.prepare(
+    `SELECT name, day, start_min FROM acts WHERE edition = '2027' AND status = 'confirmed' AND day IS NOT NULL AND cancelled = 0
+     ORDER BY day, start_min, name LIMIT 8`,
+  ).all()
+  return { edition: '2027', count, names: (first.results || []).map((r) => r.name) }
+}
+
+async function activeEdition(env) {
+  const value = await setting(env, 'active_edition')
+  return EDITIONS[value] ? value : DEFAULT_EDITION
+}
+
+async function resolveEdition(env, value) {
+  const id = String(value || '')
+  return EDITIONS[id] ? id : await activeEdition(env)
+}
+
+async function setting(env, key) {
+  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first()
+  return row ? row.value : null
+}
+
+async function setSetting(env, key, value) {
+  await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+    .bind(key, value)
+    .run()
+}
+
+function summarize(diff) {
+  // Alleen echte wijzigingen aan bestaande acts; nieuwe en geschrapte acts hebben
+  // een eigen lijst en tellen niet als "gewijzigd".
+  const updates = diff.changes.filter((c) => c.kind !== 'new' && c.kind !== 'cancel')
+  return {
+    preview: {
+      added: diff.added.map((r) => ({ name: r.name, day: r.day, start: r.start, stage: r.stageId })),
+      changed: updates.map((c) => ({ name: c.actName, kind: c.kind, detail: c.detail })),
+      removed: diff.removed.map((r) => ({ name: r.name })),
+    },
+    counts: {
+      added: diff.added.length,
+      changed: diff.updated.length,
+      removed: diff.removed.length,
+    },
+  }
+}
+
+/* --------------------------------- helpers -------------------------------- */
+
+function cleanName(value) {
+  return String(value || '').trim().slice(0, 40)
+}
+
+function dateOnly(value) {
+  const text = String(value || '').trim()
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null
+}
+
+function safeUrl(value) {
+  const text = String(value || '').trim().slice(0, 500)
+  if (!text) return null
+  try {
+    const url = new URL(text)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null
+  } catch {
+    return null
+  }
+}
+
+function sourceName(label, url) {
+  const text = String(label || '').trim().slice(0, 80)
+  if (text) return text
+  if (!url) return null
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return null
+  }
+}
+
+function now() {
+  return new Date().toISOString()
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+    },
+  })
+}
+
+async function body(request) {
+  try {
+    return await request.json()
+  } catch {
+    return {}
+  }
+}

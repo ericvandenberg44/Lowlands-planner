@@ -1,0 +1,2083 @@
+:root {
+  --bg: #0b0b10;
+  --bg-2: #13131b;
+  --bg-3: #1b1b25;
+  --line: #262633;
+  --text: #f4f4f7;
+  --muted: #9a9aae;
+  --lime: #c8ff3d;
+  --pink: #ff3d8b;
+  --blue: #3b82f6;
+  --green: #22c55e;
+  --orange: #f59e0b;
+  --grey: #64748b;
+  --radius: 16px;
+  --nav-h: 64px;
+  /* Lowlands-huisstijl: geel, roze en violet uit de balken-typografie. */
+  --ll-yellow: #ffd23f;
+  --ll-pink: #ff3d8b;
+  --ll-violet: #8b5cf6;
+  --ll-gradient: linear-gradient(100deg, #ffd23f 0%, #ff3d8b 55%, #8b5cf6 100%);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  overscroll-behavior-y: none;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+}
+
+a {
+  color: var(--lime);
+}
+
+.app {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 0 0 calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px);
+  min-height: 100dvh;
+}
+
+/* ------------------------------- header ---------------------------------- */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: linear-gradient(180deg, rgba(11, 11, 16, 0.98) 70%, rgba(11, 11, 16, 0.86));
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 10px;
+}
+
+.topbar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+  min-width: 0;
+}
+
+.brand strong {
+  font-size: 17px;
+  letter-spacing: -0.2px;
+}
+
+.brand span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sync {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.15);
+}
+
+.dot.stale {
+  background: var(--orange);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.15);
+}
+
+.change-banner {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: rgba(255, 61, 139, 0.12);
+  border: 1px solid rgba(255, 61, 139, 0.45);
+  color: #ffd7e6;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+.change-banner b {
+  color: #fff;
+}
+
+.change-banner .chev {
+  margin-left: auto;
+  color: var(--pink);
+  font-weight: 700;
+}
+
+/* -------------------------------- content -------------------------------- */
+
+main {
+  padding: 14px 16px 8px;
+}
+
+.section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 22px 0 10px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+}
+
+.section-title b {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.daychips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 0 2px;
+  scrollbar-width: none;
+}
+
+.daychips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  flex: 0 0 auto;
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chip.active {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: #101408;
+}
+
+.chip .sub {
+  font-weight: 500;
+  opacity: 0.75;
+  font-size: 12px;
+}
+
+.card {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+
+.act {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px;
+  margin-bottom: 8px;
+}
+
+.act:active {
+  background: var(--bg-3);
+}
+
+.act.changed {
+  border-color: rgba(255, 61, 139, 0.55);
+}
+
+.act-time {
+  flex: 0 0 48px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.act-time small {
+  display: block;
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.act-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.act-name {
+  font-weight: 650;
+  font-size: 16px;
+  letter-spacing: -0.2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.act-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.tag.stage {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--line);
+  color: #d6d6e2;
+}
+
+.tag.rumor {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fbbf24;
+}
+
+.tag.confirmed {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
+.tag.speculation {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+}
+
+.tag.new {
+  background: rgba(255, 61, 139, 0.16);
+  border-color: rgba(255, 61, 139, 0.55);
+  color: #ff9cc0;
+}
+
+.tag.cancelled {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.tag.agree {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #4ade80;
+}
+
+.tag.soort-onbekend {
+  border-style: dashed;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.tag.differ {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fbbf24;
+}
+
+.scores {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+/* Beoordelingen van jullie beiden naast elkaar: kleur, naam en label voluit. */
+.score-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--c, var(--muted));
+  background: rgba(255, 255, 255, 0.05);
+  border: 1.5px solid var(--c, var(--line));
+  border-radius: 999px;
+  padding: 3px 10px 3px 6px;
+}
+
+.score-pill.unrated {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+.score-pill .who {
+  font-weight: 700;
+  font-size: 9px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.score-pill b {
+  font-weight: 750;
+  font-size: 12px;
+}
+
+.score-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--c, var(--grey));
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.empty {
+  color: var(--muted);
+  font-size: 14px;
+  padding: 14px;
+  text-align: center;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.stat {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+
+.stat b {
+  display: block;
+  font-size: 26px;
+  line-height: 1.1;
+  letter-spacing: -1px;
+}
+
+.stat span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.clash {
+  border-left: 3px solid var(--pink);
+  padding: 10px 12px;
+  background: var(--bg-2);
+  border-radius: 10px;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+
+.clash b {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.clash span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* --------------------------------- nav ----------------------------------- */
+
+.nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 8px calc(env(safe-area-inset-bottom) + 6px);
+  background: rgba(12, 12, 18, 0.96);
+  border-top: 1px solid var(--line);
+  backdrop-filter: blur(14px);
+}
+
+.nav button {
+  --tab: var(--ll-yellow);
+  flex: 1 1 0;
+  max-width: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Actief tabblad licht op in zijn eigen kleur. De eerste regel is de terugval
+   voor browsers zonder color-mix. */
+.nav button.active {
+  color: var(--tab);
+  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--tab) 16%, rgba(255, 255, 255, 0.04));
+}
+
+.nav .ico {
+  font-size: 20px;
+  line-height: 1;
+  color: var(--tab);
+}
+
+/* Elk tabblad een eigen kleur, uit hetzelfde pallet als de rest van de app:
+   geel, roze, violet, lime, blauw en licht-violet. De beoordelingskleuren
+   (groen, oranje, rood, grijs) blijven vrij, zodat een kleur één betekenis houdt. */
+.nav button[data-tab='dashboard'] {
+  --tab: var(--ll-yellow);
+}
+
+.nav button[data-tab='artiesten'] {
+  --tab: var(--ll-pink);
+}
+
+.nav button[data-tab='schema'] {
+  --tab: var(--ll-violet);
+}
+
+.nav button[data-tab='ons'] {
+  --tab: var(--lime);
+}
+
+.nav button[data-tab='plattegrond'] {
+  --tab: var(--blue);
+}
+
+.nav button[data-tab='instellingen'] {
+  --tab: #b79bfa;
+}
+
+/* -------------------------------- sheet ---------------------------------- */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.sheet {
+  width: 100%;
+  max-width: 680px;
+  background: var(--bg-2);
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+  border: 1px solid var(--line);
+  padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
+  max-height: 88dvh;
+  overflow-y: auto;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.sheet-head h2 {
+  margin: 0;
+  font-size: 21px;
+  letter-spacing: -0.4px;
+}
+
+.close {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--bg-3);
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.rate-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.rate-btn {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-3);
+  padding: 10px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.rate-btn .bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--grey);
+}
+
+.rate-btn.active {
+  color: #0b0b10;
+  border-color: transparent;
+}
+
+.rate-btn.active .bar {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  background: var(--lime);
+  color: #101408;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.btn.ghost {
+  background: var(--bg-3);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
+.btn.pink {
+  background: var(--pink);
+  color: #fff;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+}
+
+.field {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 16px; /* voorkomt iOS-zoom */
+}
+
+textarea.field {
+  min-height: 130px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 12px 0 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.list-plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list-plain li {
+  display: flex;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.list-plain li:last-child {
+  border-bottom: 0;
+}
+
+.who-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 70dvh;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid var(--line);
+  border-top-color: var(--lime);
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.auth {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 24px 20px calc(env(safe-area-inset-bottom) + 24px);
+  gap: 16px;
+}
+
+.auth h1 {
+  font-size: 30px;
+  line-height: 1.1;
+  letter-spacing: -1px;
+  margin: 0;
+}
+
+.auth p {
+  color: var(--muted);
+  margin: 0;
+  font-size: 15px;
+}
+
+.badge-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 16px);
+  transform: translateX(-50%) translateY(20px);
+  background: #f4f4f7;
+  color: #0b0b10;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 10px 16px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s, transform 0.18s;
+  z-index: 60;
+  max-width: 90vw;
+  text-align: center;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ------------------------------ nieuws ----------------------------------- */
+
+.tag.news {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
+.tag.important {
+  background: rgba(255, 61, 139, 0.16);
+  border-color: rgba(255, 61, 139, 0.55);
+  color: #ff9cc0;
+}
+
+.news {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+
+/* Kleur zegt meteen wat het is: groen = officieel bericht, oranje = gerucht. */
+.news.nieuws {
+  border-left: 3px solid var(--green);
+}
+
+.news.gerucht {
+  border-left: 3px solid var(--orange);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.09), rgba(19, 19, 27, 0) 60%);
+}
+
+.news.gerucht .tag.rumor {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(245, 158, 11, 0.7);
+  color: #fcd34d;
+}
+
+.news.nieuws .tag.news {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: rgba(34, 197, 94, 0.6);
+  color: #86efac;
+}
+
+.kind-note {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.news.gerucht .kind-note {
+  color: #fbbf24;
+}
+
+.news.nieuws .kind-note {
+  color: #4ade80;
+}
+
+.news.important {
+  border-color: rgba(255, 61, 139, 0.5);
+  background: linear-gradient(180deg, rgba(255, 61, 139, 0.07), rgba(19, 19, 27, 1) 60%);
+}
+
+.news-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.news-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.news h3 {
+  margin: 6px 0 4px;
+  font-size: 16px;
+  line-height: 1.3;
+  letter-spacing: -0.2px;
+}
+
+.news-summary {
+  margin: 0;
+  font-size: 14px;
+  color: #d6d6e2;
+}
+
+.news-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.news-foot .btn {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.news-alert {
+  border-color: rgba(255, 61, 139, 0.55);
+  background: rgba(255, 61, 139, 0.1);
+}
+
+.kind-news {
+  color: #4ade80;
+}
+
+.kind-rumor {
+  color: #fbbf24;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--pink);
+}
+
+.nav button {
+  position: relative;
+}
+
+.nav .ico {
+  position: relative;
+}
+
+.nav-dot {
+  position: absolute;
+  top: -3px;
+  right: -10px;
+  min-width: 15px;
+  padding: 1px 3px;
+  border-radius: 999px;
+  background: var(--pink);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.3;
+  text-align: center;
+}
+
+@media (min-width: 520px) {
+  .stat-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+/* ---------------------------- blokkenschema ------------------------------ */
+
+.seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.seg-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.seg-btn.active {
+  background: var(--bg-3);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.grid-wrap {
+  margin: 14px -16px 0;
+  padding: 0 16px 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  /* Geen -webkit-overflow-scrolling: touch: op iOS zet die eigenschap
+     position: sticky binnen deze scroller uit, waardoor de podiumnamen
+     wegschuiven. Zonder die regel scrollt het net zo soepel. */
+}
+
+.grid {
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-2);
+}
+
+.grid-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+}
+
+.grid-row:last-child {
+  border-bottom: 0;
+}
+
+.grid-label {
+  /* Blijft links staan terwijl de tijdas naar rechts schuift, zodat de
+     podiumnaam ook achterin het schema leesbaar blijft. */
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  flex: 0 0 74px;
+  width: 74px;
+  display: flex;
+  align-items: center;
+  padding: 8px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--text);
+  background: var(--bg-3);
+  border-right: 1px solid var(--line);
+  box-shadow: 4px 0 10px rgba(0, 0, 0, 0.35);
+}
+
+.grid-row.head .grid-label {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.grid-row.head .grid-lane {
+  height: 28px;
+}
+
+.grid-lane {
+  position: relative;
+  flex: 0 0 auto;
+  height: 58px;
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+}
+
+.grid-tick {
+  position: absolute;
+  top: 7px;
+  padding-left: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.blok {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 6px 3px 5px;
+  border-radius: 8px;
+  /* Lichter vlak zodat naast elkaar liggende artiesten van elkaar te onderscheiden zijn. */
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-left: 3px solid var(--grey);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  text-align: left;
+  overflow: hidden;
+}
+
+.blok.changed {
+  border-color: var(--pink);
+  box-shadow: inset 0 0 0 1px rgba(255, 61, 139, 0.55);
+}
+
+.blok.live {
+  border-color: var(--lime);
+  box-shadow: inset 0 0 0 1.5px var(--lime), 0 0 16px rgba(200, 255, 61, 0.28);
+  z-index: 3;
+}
+
+.blok.live .blok-time {
+  color: var(--lime);
+  letter-spacing: 0.04em;
+}
+
+.now-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--lime);
+  opacity: 0.75;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.now-tick {
+  position: absolute;
+  top: 5px;
+  z-index: 6;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--lime);
+  color: #101408;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.blok-time {
+  font-size: 9px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.blok-name {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.15;
+  color: var(--text);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.blok-theirs {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  color: #0b0b10;
+  text-transform: uppercase;
+}
+
+.grid-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.grid-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.grid-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+/* --------------------------- afdrukken (papier) --------------------------- */
+
+/* De afdruklaag staat alleen op papier; op het scherm bestaat hij niet. */
+#print-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  /* Alles wat bij de app hoort gaat van papier: alleen het schema blijft over. */
+  #app,
+  .toast,
+  .grid-wrap,
+  .filters,
+  .day-chips,
+  .live-bar {
+    display: none !important;
+  }
+
+  #print-sheet {
+    display: block;
+    color: #000;
+    font-size: 9px;
+  }
+
+  /* Kleuren moeten ook mee als de printer geen achtergronden afdrukt. */
+  #print-sheet,
+  #print-sheet * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 4px;
+    margin-bottom: 8px;
+    border-bottom: 2px solid #000;
+  }
+
+  .print-title {
+    display: block;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #000;
+  }
+
+  .print-sub {
+    font-size: 9px;
+    color: #333;
+  }
+
+  .print-day {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .print-day:last-of-type {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .print-day h2 {
+    margin: 4px 0 6px;
+    font-size: 12px;
+    color: #000;
+  }
+
+  .ps-grid {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #000;
+  }
+
+  .ps-row {
+    display: flex;
+    align-items: stretch;
+    min-height: 36px;
+    border-bottom: 1px solid #b8b8b8;
+  }
+
+  .ps-row:last-child {
+    border-bottom: 0;
+  }
+
+  .ps-label {
+    flex: 0 0 72px;
+    width: 72px;
+    display: flex;
+    align-items: center;
+    padding: 2px 4px;
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #000;
+    background: #f1f1f1;
+    border-right: 1px solid #000;
+  }
+
+  .ps-head {
+    min-height: 16px;
+  }
+
+  .ps-head .ps-label {
+    font-size: 7px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .ps-lane {
+    position: relative;
+    flex: 0 0 auto;
+    height: 36px;
+    background-image: linear-gradient(to right, #dcdcdc 1px, transparent 1px);
+  }
+
+  .ps-head .ps-lane {
+    height: 16px;
+    background: none;
+  }
+
+  .ps-tick {
+    position: absolute;
+    top: 2px;
+    padding-left: 2px;
+    font-size: 7px;
+    font-weight: 700;
+    color: #333;
+    white-space: nowrap;
+  }
+
+  .ps-blok {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    padding: 1px 3px 1px 4px;
+    overflow: hidden;
+    color: #000;
+    background: #fff;
+    border: 1px solid #8a8a8a;
+    border-left: 6px solid var(--grey);
+    border-radius: 2px;
+  }
+
+  .ps-time {
+    font-size: 7px;
+    font-weight: 800;
+    color: #333;
+    white-space: nowrap;
+  }
+
+  .ps-name {
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #000;
+    overflow: hidden;
+  }
+
+  /* Guusje's beoordeling: rechtsbalk in haar kleur plus het label eronder. */
+  .ps-theirs {
+    font-size: 6.5px;
+    font-weight: 800;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .print-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: 1px solid #000;
+    font-size: 8px;
+    color: #000;
+  }
+
+  .print-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .print-legend-item i {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border: 2px solid #333;
+    border-radius: 50%;
+  }
+
+  .print-note {
+    flex: 1 0 100%;
+    color: #333;
+  }
+}
+
+/* --------------------------- dagen en zoeken ----------------------------- */
+
+.day-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.day-chip .day-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--day);
+}
+
+.day-chip.active {
+  background: var(--day);
+  border-color: var(--day);
+  color: #101408;
+}
+
+.day-chip.active .day-dot {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.tag.daytag {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--day);
+  color: var(--day);
+}
+
+.search-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 16px 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.search-head b {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.search-head .chip {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.seg-btn .count {
+  opacity: 0.7;
+  font-weight: 600;
+}
+
+.link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.link-row .btn {
+  padding: 9px 13px;
+  font-size: 13px;
+}
+
+/* De drie knoppen onder de artiestinfo elk in een eigen kleur uit hetzelfde pallet:
+   Spotify lime, YouTube roze, Wikipedia blauw. De beoordelingskleuren (groen,
+   oranje, rood, grijs) blijven vrij, zodat een kleur één betekenis houdt. */
+.link-row .btn.link-spotify,
+.link-row .btn.link-youtube,
+.link-row .btn.link-wiki {
+  background: rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--c) 18%, transparent);
+  border: 1.5px solid var(--c);
+  color: var(--c);
+  font-weight: 700;
+}
+
+.link-row .btn.link-spotify {
+  --c: var(--lime);
+}
+
+.link-row .btn.link-youtube {
+  --c: var(--ll-pink);
+}
+
+.link-row .btn.link-wiki {
+  --c: var(--blue);
+}
+
+/* ---------------------------- artiestinformatie --------------------------- */
+
+.artist-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.artist-block .bio {
+  font-size: 13.5px;
+  line-height: 1.55;
+  margin: 0;
+}
+
+.embed {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+
+.embed iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+}
+
+.embed.spotify {
+  background: transparent;
+}
+
+.embed.spotify iframe {
+  aspect-ratio: auto;
+  height: 152px;
+}
+
+/* -------------------------- dashboard en filters -------------------------- */
+
+.filters {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-top: 12px;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.filters::-webkit-scrollbar {
+  display: none;
+}
+
+/* Soort optredens en tips */
+.tag.soort {
+  background: rgba(129, 140, 248, 0.16);
+  color: #c7d2fe;
+}
+
+.tag.tip {
+  background: rgba(255, 61, 139, 0.16);
+  color: #ffb3d1;
+}
+
+.kind-filter {
+  margin-top: 10px;
+}
+
+.tip-card {
+  margin-top: 12px;
+  border-color: rgba(255, 61, 139, 0.35);
+}
+
+.tip-item {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.tip-item:first-child {
+  border-top: 0;
+}
+
+.tip-item p {
+  margin: 4px 0 2px;
+  font-size: 14px;
+}
+
+.tip-item.unread b {
+  color: #ff3d8b;
+}
+
+.filters.subfilters {
+  margin-top: 8px;
+}
+
+.filters.subfilters .chip {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.tip-box {
+  padding: 0 10px;
+  border: 1px solid rgba(255, 61, 139, 0.28);
+  border-radius: 12px;
+  background: rgba(255, 61, 139, 0.06);
+}
+
+/* ------------------------------ huisstijl -------------------------------- */
+
+.app {
+  position: relative;
+}
+
+.app::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 340px;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60% 90% at 15% 0%, rgba(255, 210, 63, 0.14), transparent 70%),
+    radial-gradient(70% 90% at 55% 0%, rgba(255, 61, 139, 0.13), transparent 70%),
+    radial-gradient(70% 90% at 95% 0%, rgba(139, 92, 246, 0.16), transparent 70%);
+}
+
+main {
+  position: relative;
+  z-index: 1;
+}
+
+.wordmark {
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  background: var(--ll-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.brand-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+
+.brand .wordmark {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.brand-tag {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: var(--ll-yellow);
+  border-left: 1px solid rgba(255, 210, 63, 0.45);
+  padding: 2px 0 2px 7px;
+  align-self: center;
+}
+
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--ll-gradient);
+  opacity: 0.65;
+}
+
+.hero {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 18px 18px 16px;
+  margin: 2px 0 12px;
+  background:
+    radial-gradient(120% 150% at 90% 0%, rgba(139, 92, 246, 0.3), transparent 62%),
+    radial-gradient(110% 120% at 5% 5%, rgba(255, 210, 63, 0.2), transparent 60%),
+    var(--bg-2);
+}
+
+.hero-kicker {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #ffd6a8;
+}
+
+.hero-word {
+  display: block;
+  font-size: 36px;
+  line-height: 1;
+  margin: 7px 0 9px;
+}
+
+.hero-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hero-bars {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  opacity: 0.5;
+}
+
+.hero-bars i {
+  display: block;
+  width: 7px;
+  border-radius: 3px;
+  background: var(--ll-gradient);
+}
+
+.hero-bars i:nth-child(1) { height: 16px; }
+.hero-bars i:nth-child(2) { height: 26px; }
+.hero-bars i:nth-child(3) { height: 36px; }
+.hero-bars i:nth-child(4) { height: 46px; }
+.hero-bars i:nth-child(5) { height: 58px; }
+
+.chip.active {
+  background: var(--ll-gradient);
+  border-color: transparent;
+  color: #171007;
+}
+
+.btn {
+  background: var(--ll-gradient);
+  color: #171007;
+}
+
+.btn.pink {
+  background: var(--ll-pink);
+  color: #fff;
+}
+
+a {
+  color: var(--ll-yellow);
+}
+
+.stat b {
+  background: var(--ll-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.section-title {
+  position: relative;
+  padding-left: 10px;
+}
+
+.section-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.28em;
+  width: 3px;
+  height: 0.95em;
+  border-radius: 2px;
+  background: var(--ll-gradient);
+}
+
+.nav button {
+  position: relative;
+}
+
+.nav button.active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 24%;
+  right: 24%;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--tab);
+}
+
+.live-now {
+  border-left-color: var(--ll-yellow);
+  background: rgba(255, 210, 63, 0.07);
+}
+
+.live-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.live-bar .hint {
+  margin: 0;
+}
+
+.nav button {
+  font-size: 9.5px;
+  padding: 7px 2px;
+  line-height: 1.15;
+}
+
+.nav button .ico {
+  font-size: 17px;
+}
+
+.live-card .label {
+  margin-top: 0;
+}
+
+.live-now {
+  border-left: 3px solid var(--lime);
+  padding: 6px 10px;
+  margin-top: 8px;
+  background: rgba(200, 255, 61, 0.07);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.live-next {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.live-next.soon,
+.live-next.soon b {
+  color: #fde68a;
+}
+
+/* ----------------------- vergelijken, notities, keuzes -------------------- */
+
+.cmp {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.cmp-col {
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 14px;
+}
+
+.cmp-col b {
+  display: block;
+  font-size: 15px;
+  margin: 4px 0;
+}
+
+.cmp-col .hint {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.cmp-verdict {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 8px 0 0;
+}
+
+.cmp-verdict.diff {
+  color: #fca5a5;
+}
+
+.cmp-verdict.ok {
+  color: #86efac;
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.rate-reset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.rate-reset .chip {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.rate-reset .hint {
+  margin: 0;
+}
+
+textarea.notitie {
+  min-height: 74px;
+  font-family: inherit;
+  font-size: 15px;
+}
+
+.tag.choice-samen {
+  border-color: var(--lime);
+  color: var(--lime);
+}
+
+.tag.choice-overslaan {
+  opacity: 0.6;
+}
+
+/* --------------------------- blokken in het schema ------------------------ */
+
+.blok.overlap {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+.blok-overlap {
+  position: absolute;
+  bottom: 2px;
+  right: 18px;
+  font-size: 9px;
+  font-weight: 800;
+  color: #fff;
+  background: #ef4444;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.blok-choice {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lime);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.blok.choice-overslaan {
+  opacity: 0.35;
+  border-style: dashed;
+}
+
+.blok.choice-apart {
+  border-style: dashed;
+}
+
+.blok.choice-samen {
+  border-color: var(--lime);
+  box-shadow: inset 0 0 0 1.5px var(--lime);
+}
+
+.clash.walk {
+  border-left-color: #f59e0b;
+}
+
+/* ------------------------------ plattegrond ------------------------------- */
+
+/* --------------------------- compacte ui-blokjes -------------------------- */
+
+.hero-count {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.stat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stat-strip span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.stat-strip b {
+  font-size: 16px;
+  color: var(--text);
+  letter-spacing: -0.3px;
+}
+
+.icon-chip {
+  padding: 6px 9px;
+}
+
+.print-menu {
+  margin-top: 10px;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.print-menu .filters {
+  margin-bottom: 0;
+}
+
+.schema-key {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.schema-key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.schema-key .k-bar {
+  width: 4px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--ll-gradient);
+}
+
+.schema-key .k-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ll-yellow);
+}
+
+.schema-key .k-bang {
+  color: #fff;
+  background: #ef4444;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+/* Dag en podium naast elkaar in de artiestenlijst. */
+.filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* De officiële plattegrond: tikbaar, met een witte ondergrond zodat de kaart
+   ook op het donkere thema leesbaar blijft. */
+.map-figure {
+  display: block;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+
+.map-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.route-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.route-form .btn {
+  width: 100%;
+}
+
+.route-form input {
+  grid-column: span 1;
+}
+
+.stage-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.route-list {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}

@@ -1,0 +1,490 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+
+import { Miniflare } from 'miniflare'
+
+execFileSync(process.execPath, ['test/build-test-worker.mjs'], { stdio: 'inherit' })
+
+const ORIGIN = 'http://localhost'
+const CODE = 'biddinghuizen2027'
+
+const mf = new Miniflare({
+  modules: true,
+  scriptPath: 'test/.test-worker.js',
+  // Nieuwste datum die de meegeleverde workerd ondersteunt; productie draait 2026-11-01.
+  compatibilityDate: '2026-08-06',
+  d1Databases: { DB: 'test-db-' + Date.now() },
+  bindings: {
+    FREEBUFF_CLIENT_ID: 'test-client',
+    FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+    APP_ORIGIN: ORIGIN,
+  },
+})
+
+const call = async (path, { user, method = 'GET', body, origin = ORIGIN } = {}) => {
+  const headers = { 'content-type': 'application/json' }
+  if (user) headers['x-test-user'] = user
+  if (origin) headers.origin = origin
+  const res = await mf.dispatchFetch(ORIGIN + path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  let data = {}
+  try {
+    data = JSON.parse(text)
+  } catch {
+    data = { raw: text.slice(0, 120) }
+  }
+  return { status: res.status, data, headers: res.headers }
+}
+
+const state = async (user) => (await call('/api/state', { user })).data
+
+let program = [
+  'naam,dag,start,eind,podium,status,genre,land',
+  'Testheadliner,1,22:00,23:15,Alpha,bevestigd,rock,VS',
+  'Testband,2,19:00,20:00,Bravo,bevestigd,indie,NL',
+].join('\n')
+
+test('zonder identiteit is de API gesloten', async () => {
+  const res = await call('/api/state')
+  assert.equal(res.status, 401)
+  assert.match(String(res.headers.get('cache-control')), /no-store/)
+})
+
+test('deelnemen vereist de juiste huiscode', async () => {
+  const wrong = await call('/api/join', { user: 'u1', method: 'POST', body: { code: 'fout', name: 'Eric' } })
+  assert.equal(wrong.status, 403)
+
+  const ok = await call('/api/join', { user: 'u1', method: 'POST', body: { code: CODE, name: 'Eric' } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.data.name, 'Eric')
+})
+
+test('de app opent in de oefenstand met de volledige line-up van 2026', async () => {
+  const data = await state('u1')
+  assert.equal(data.me.name, 'Eric')
+  assert.equal(data.edition.active, '2026')
+  assert.equal(data.festival.name, 'Lowlands 2026')
+  assert.equal(data.festival.startDate, '2026-08-21')
+  assert.equal(data.stages.length, 11)
+  assert.ok(data.acts.length >= 140, 'verwacht de volle 2026-line-up, kreeg ' + data.acts.length)
+  assert.ok(data.acts.every((a) => a.status === 'confirmed'))
+  const clipse = data.acts.find((a) => a.id === 'll26-d3-clipse')
+  assert.equal(clipse.day, 3)
+  assert.equal(clipse.start_min, 20 * 60 + 30)
+  const late = data.acts.find((a) => a.id === 'll26-d3-lorde')
+  assert.equal(late.end_min, 23 * 60)
+  assert.equal(data.edition.pendingSwitch, null)
+})
+
+test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning', async () => {
+  const switched = await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2027' } })
+  assert.equal(switched.status, 200)
+  const data = await state('u1')
+  assert.equal(data.festival.name, 'Lowlands 2027')
+  assert.equal(data.acts.length, 4)
+  assert.ok(data.acts.every((a) => a.status === 'rumor'))
+  assert.equal(data.changes.length, 0)
+  assert.deepEqual(
+    data.edition.options.map((o) => o.id),
+    ['2026', '2027'],
+  )
+})
+
+test('beoordelen werkt en is idempotent', async () => {
+  const first = await call('/api/rating', { user: 'u1', method: 'POST', body: { actId: 'rumor-aguilera', score: 5 } })
+  assert.equal(first.status, 200)
+  const second = await call('/api/rating', { user: 'u1', method: 'POST', body: { actId: 'rumor-aguilera', score: 4 } })
+  assert.equal(second.status, 200)
+
+  const data = await state('u1')
+  const mine = data.ratings.filter((r) => r.user_id === 'u1')
+  assert.equal(mine.length, 1)
+  assert.equal(mine[0].score, 4)
+})
+
+test('tweede account ziet de beoordeling van de eerste, maar houdt eigen invoer', async () => {
+  await call('/api/join', { user: 'u2', method: 'POST', body: { code: CODE, name: 'Guusje' } })
+  const data = await state('u2')
+  assert.equal(data.users.length, 2)
+  assert.equal(data.me.name, 'Guusje')
+  assert.equal(data.ratings.find((r) => r.user_id === 'u1').score, 4)
+  assert.equal(data.ratings.filter((r) => r.user_id === 'u2').length, 0)
+})
+
+test('ongeldige score en onbekende act worden geweigerd', async () => {
+  const bad = await call('/api/rating', { user: 'u1', method: 'POST', body: { actId: 'rumor-aguilera', score: 9 } })
+  assert.equal(bad.status, 400)
+  const missing = await call('/api/rating', { user: 'u1', method: 'POST', body: { actId: 'bestaat-niet', score: 3 } })
+  assert.equal(missing.status, 404)
+})
+
+test('mutatie met vreemde Origin wordt geweigerd', async () => {
+  const res = await call('/api/rating', {
+    user: 'u1',
+    method: 'POST',
+    origin: 'https://kwaad.example',
+    body: { actId: 'rumor-aguilera', score: 5 },
+  })
+  assert.equal(res.status, 403)
+  const data = await state('u1')
+  assert.equal(data.ratings.find((r) => r.user_id === 'u1').score, 4)
+})
+
+test('programma importeren maakt de acts en waarschuwt beide accounts', async () => {
+  const preview = await call('/api/program/preview', { user: 'u1', method: 'POST', body: { text: program } })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.data.counts.added, 2)
+  assert.equal(preview.data.counts.changed, 0)
+
+  const applied = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: program } })
+  assert.equal(applied.status, 200)
+  assert.equal(applied.data.counts.added, 2)
+
+  const data = await state('u1')
+  assert.equal(data.acts.filter((a) => a.day != null).length, 2)
+  assert.equal(data.acts.filter((a) => a.status === 'rumor' && a.day == null).length, 4)
+  assert.equal(data.changes.length, 2)
+  assert.ok(data.changes.every((c) => c.isNew))
+})
+
+test('gelezen markeren is per account', async () => {
+  const before = await state('u2')
+  assert.equal(before.changes.filter((c) => c.isNew).length, 2)
+
+  const maxId = Math.max(...before.changes.map((c) => Number(c.id)))
+  const seen = await call('/api/changes/seen', { user: 'u1', method: 'POST', body: { upTo: maxId } })
+  assert.equal(seen.status, 200)
+
+  const afterU1 = await state('u1')
+  assert.equal(afterU1.changes.filter((c) => c.isNew).length, 0)
+
+  const afterU2 = await state('u2')
+  assert.equal(afterU2.changes.filter((c) => c.isNew).length, 2)
+})
+
+test('tijdwijziging levert een concrete waarschuwing op', async () => {
+  const changed = program.replace('Testheadliner,1,22:00,23:15,Alpha', 'Testheadliner,1,21:15,22:45,Alpha')
+  const res = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: changed } })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.counts.changed, 1)
+  assert.equal(res.data.counts.added, 0)
+
+  const data = await state('u1')
+  const newest = data.changes.find((c) => c.isNew)
+  assert.match(newest.detail, /22:00–23:15 → 21:15–22:45/)
+})
+
+test('podiumwijziging wordt als wijziging gemeld', async () => {
+  const changed = program
+    .replace('Testheadliner,1,22:00,23:15,Alpha', 'Testheadliner,1,21:15,22:45,India')
+  const res = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: changed } })
+  assert.equal(res.data.counts.changed, 1)
+  const data = await state('u1')
+  assert.match(data.changes.find((c) => c.isNew).detail, /podium: Alpha → India/)
+})
+
+test('geschrapte act wordt afgelast en niet verwijderd', async () => {
+  const shorter = program.split('\n').filter((l) => !l.startsWith('Testband')).join('\n')
+  const res = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: shorter, mode: 'replace' } })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.counts.removed, 1)
+
+  const data = await state('u1')
+  const band = data.acts.find((a) => a.name === 'Testband')
+  assert.equal(band.cancelled, 1)
+  assert.match(data.changes.find((c) => c.isNew).detail, /niet meer in de nieuwe programmering/)
+})
+
+test('import zonder nieuwe verschillen maakt geen ruis', async () => {
+  const same = program.split('\n').filter((l) => !l.startsWith('Testband')).join('\n')
+  const res = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: same, mode: 'replace' } })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.counts.added + res.data.counts.changed + res.data.counts.removed, 0)
+})
+
+test('export bevat de volledige planning', async () => {
+  const res = await call('/api/export', { user: 'u1' })
+  assert.equal(res.status, 200)
+  assert.ok(Array.isArray(res.data.acts))
+  assert.ok(res.data.acts.length >= 5)
+  assert.ok(Array.isArray(res.data.ratings))
+})
+
+test('naam wijzigen werkt', async () => {
+  const res = await call('/api/profile', { user: 'u2', method: 'POST', body: { name: 'Guusje B.' } })
+  assert.equal(res.status, 200)
+  const data = await state('u2')
+  assert.equal(data.me.name, 'Guusje B.')
+})
+
+test('bevestigde namen voor 2027 zetten de vraag klaar en 2026 afsluiten werkt', async () => {
+  await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2026' } })
+
+  const warning = (await state('u1')).edition.pendingSwitch
+  assert.ok(warning, 'verwacht een waarschuwing zodra er een bevestigde 2027-act staat')
+  assert.equal(warning.edition, '2027')
+  assert.deepEqual(warning.names, ['Testheadliner'])
+  assert.equal(warning.count, 1)
+
+  const dismissed = await call('/api/edition', { user: 'u1', method: 'POST', body: { dismissSwitch: true } })
+  assert.equal(dismissed.status, 200)
+  assert.equal((await state('u1')).edition.pendingSwitch, null)
+
+  const more = ['naam,dag,start,eind,podium,status', 'Derde Naam,3,18:00,19:00,Lima,bevestigd'].join('\n')
+  const applied = await call('/api/program/apply', { user: 'u1', method: 'POST', body: { text: more, edition: '2027' } })
+  assert.equal(applied.status, 200)
+  assert.equal(applied.data.edition, '2027')
+
+  // Aanvullen is de standaard: de eerste 2027-naam mag de rest niet afgelasten.
+  const exported = await call('/api/export', { user: 'u1' })
+  assert.equal(exported.data.acts.find((a) => a.name === 'Testheadliner').cancelled, 0)
+
+  const again = (await state('u1')).edition.pendingSwitch
+  assert.ok(again, 'nieuwe naam laat de vraag terugkomen')
+  assert.equal(again.count, 2)
+
+  const accept = await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2027' } })
+  assert.equal(accept.status, 200)
+  const final = await state('u1')
+  assert.equal(final.edition.active, '2027')
+  assert.equal(final.edition.pendingSwitch, null)
+  assert.ok(final.acts.some((a) => a.name === 'Derde Naam'))
+})
+
+test('nieuws staat op datum gesorteerd met de nieuwste bovenaan', async () => {
+  const data = await state('u2')
+  assert.ok(data.news.length >= 8, 'verwacht de gebronde nieuwsseed, kreeg ' + data.news.length)
+  const dates = data.news.map((n) => n.published_at)
+  assert.deepEqual(dates, [...dates].sort().reverse())
+  assert.ok(data.news.every((n) => n.kind === 'nieuws' || n.kind === 'gerucht'))
+  assert.ok(data.news.every((n) => /^https?:\/\//.test(n.source_url)))
+  assert.equal(data.news.find((n) => n.title.includes('Aguilera kanshebber')).kind, 'gerucht')
+  assert.equal(data.news.find((n) => n.title.includes('20, 21 en 22 augustus')).kind, 'nieuws')
+})
+
+test('een belangrijk nieuwtje waarschuwt de ander, niet jezelf', async () => {
+  const added = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    body: {
+      title: 'Testnieuwtje',
+      summary: 'Voor de test',
+      kind: 'nieuws',
+      publishedAt: '2026-11-05',
+      sourceUrl: 'https://example.com/bericht',
+      important: true,
+    },
+  })
+  assert.equal(added.status, 200)
+  assert.ok(added.data.id)
+
+  const forU2 = await state('u2')
+  assert.equal(forU2.news[0].id, added.data.id, 'nieuwste datum hoort bovenaan')
+  assert.equal(forU2.news[0].important, 1)
+  const alert = forU2.newsAlerts.find((a) => a.news_id === added.data.id)
+  assert.ok(alert, 'verwacht een bel voor de ander')
+  assert.equal(alert.user_id, 'u1')
+  assert.equal(alert.isNew, true)
+
+  const forU1 = await state('u1')
+  assert.equal(forU1.newsAlerts.find((a) => a.news_id === added.data.id).user_id, 'u1')
+
+  // Gezien markeren is per account.
+  const maxId = Math.max(...forU2.newsAlerts.map((a) => Number(a.id)))
+  const seen = await call('/api/news/seen', { user: 'u2', method: 'POST', body: { upTo: maxId } })
+  assert.equal(seen.status, 200)
+  assert.equal((await state('u2')).newsAlerts.filter((a) => a.isNew).length, 0)
+  assert.ok((await state('u1')).newsAlerts.filter((a) => a.isNew).length >= 1)
+})
+
+test('bel eraf haalt de waarschuwing weg', async () => {
+  const item = (await state('u1')).news.find((n) => n.title === 'Testnieuwtje')
+  const off = await call('/api/news/important', { user: 'u1', method: 'POST', body: { id: item.id, important: false } })
+  assert.equal(off.status, 200)
+
+  const after = await state('u2')
+  assert.equal(after.news.find((n) => n.id === item.id).important, 0)
+  assert.equal(after.newsAlerts.filter((a) => a.news_id === item.id).length, 0)
+})
+
+test('ongeldig nieuws wordt geweigerd en een rare datum valt terug op vandaag', async () => {
+  const empty = await call('/api/news', { user: 'u1', method: 'POST', body: { title: '   ' } })
+  assert.equal(empty.status, 400)
+
+  const unknown = await call('/api/news/important', { user: 'u1', method: 'POST', body: { id: 'bestaat-niet', important: true } })
+  assert.equal(unknown.status, 404)
+
+  const foreign = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    origin: 'https://kwaad.example',
+    body: { title: 'Kwaad bericht' },
+  })
+  assert.equal(foreign.status, 403)
+
+  const badDate = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    body: { title: 'Datumtest', publishedAt: 'morgen', kind: 'onzin', sourceUrl: 'javascript:alert(1)' },
+  })
+  assert.equal(badDate.status, 200)
+  const created = (await state('u1')).news.find((n) => n.title === 'Datumtest')
+  assert.match(created.published_at, /^\d{4}-\d{2}-\d{2}$/)
+  assert.equal(created.kind, 'nieuws')
+  assert.equal(created.source_url, null)
+})
+
+test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () => {
+  const actId = 'rumor-tovelo'
+
+  const choice = await call('/api/choice', { user: 'u1', method: 'POST', body: { actId, status: 'samen' } })
+  assert.equal(choice.status, 200)
+  const forU2 = await state('u2')
+  assert.equal(forU2.choices.find((c) => c.act_id === actId).status, 'samen')
+  assert.equal(forU2.choices.find((c) => c.act_id === actId).updated_by, 'u1')
+
+  const nonsense = await call('/api/choice', { user: 'u1', method: 'POST', body: { actId, status: 'misschien' } })
+  assert.equal(nonsense.status, 400)
+  const missing = await call('/api/choice', { user: 'u1', method: 'POST', body: { actId: 'bestaat-niet', status: 'samen' } })
+  assert.equal(missing.status, 404)
+
+  const note = await call('/api/note', { user: 'u2', method: 'POST', body: { actId, note: 'Vorig jaar gemist' } })
+  assert.equal(note.status, 200)
+  const withNote = await state('u1')
+  assert.equal(withNote.notes.find((n) => n.act_id === actId && n.user_id === 'u2').note, 'Vorig jaar gemist')
+
+  const longNote = await call('/api/note', { user: 'u2', method: 'POST', body: { actId, note: 'x'.repeat(400) } })
+  assert.equal(longNote.status, 200)
+  assert.equal((await state('u2')).notes.find((n) => n.act_id === actId).note.length, 280)
+
+  const route = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'alpha', minutes: 8 } })
+  assert.equal(route.status, 200)
+  const routes = (await state('u1')).routes
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].id, 'alpha|bravo', 'dezelfde overstap heeft één rij, ongeacht richting')
+  assert.equal(routes[0].minutes, 8)
+  assert.equal(routes[0].meters, 400, 'oude invoer in minuten wordt omgerekend naar meters')
+
+  const byMeters = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 250 } })
+  assert.equal(byMeters.status, 200)
+  const meterRow = (await state('u1')).routes.find((r) => r.id === 'bravo|echo')
+  assert.equal(meterRow.meters, 250)
+  assert.equal(meterRow.minutes, 5, '3 km/u is 50 meter per minuut')
+  const tooFar = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 9000 } })
+  assert.equal(tooFar.status, 400)
+
+  const badRoute = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'alpha', minutes: 5 } })
+  assert.equal(badRoute.status, 400)
+  const slow = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'echo', minutes: 99 } })
+  assert.equal(slow.status, 400)
+
+  const cleared = await call('/api/choice', { user: 'u1', method: 'POST', body: { actId, status: '' } })
+  assert.equal(cleared.status, 200)
+  assert.equal((await state('u1')).choices.length, 0)
+
+  const noteGone = await call('/api/note', { user: 'u2', method: 'POST', body: { actId, note: '   ' } })
+  assert.equal(noteGone.status, 200)
+  assert.equal((await state('u2')).notes.length, 0)
+
+  const exported = await call('/api/export', { user: 'u1' })
+  assert.ok(Array.isArray(exported.data.choices))
+  assert.ok(Array.isArray(exported.data.notes))
+  assert.ok(Array.isArray(exported.data.routes))
+})
+
+test('notitie wijzigen is per account, beoordelingen blijven gescheiden', async () => {
+  await call('/api/note', { user: 'u1', method: 'POST', body: { actId: 'rumor-aguilera', note: 'Staan vooraan' } })
+  const mine = await state('u1')
+  const theirs = await state('u2')
+  assert.equal(mine.ratings.find((r) => r.act_id === 'rumor-aguilera').score, 4)
+  assert.equal(mine.notes.find((n) => n.act_id === 'rumor-aguilera' && n.user_id === 'u1').note, 'Staan vooraan')
+  assert.equal(theirs.notes.find((n) => n.act_id === 'rumor-aguilera' && n.user_id === 'u2'), undefined)
+})
+
+test.after(async () => {
+  await mf.dispose()
+})
+
+test('een tip over een act komt bij de ander binnen en is daarna gelezen', async () => {
+  await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2026' } })
+  const data = await state('u1')
+  const act = data.acts[0]
+
+  const sent = await call('/api/tip', { user: 'u1', method: 'POST', body: { actId: act.id, message: 'Deze moet je zien' } })
+  assert.equal(sent.status, 200)
+
+  const other = await state('u2')
+  const tip = other.tips.find((t) => t.act_id === act.id && t.message === 'Deze moet je zien')
+  assert.ok(tip, 'tip ontbreekt bij de ontvanger')
+  assert.equal(tip.from_user, 'u1')
+  assert.equal(tip.to_user, 'u2')
+  assert.equal(tip.read_at, null)
+
+  const read = await call('/api/tip/read', { user: 'u2', method: 'POST', body: { actId: act.id } })
+  assert.equal(read.status, 200)
+  const after = await state('u2')
+  assert.ok(after.tips.find((t) => t.id === tip.id).read_at)
+})
+
+test('een lege tip en een tip van een andere origin worden geweigerd', async () => {
+  const data = await state('u1')
+  const actId = data.acts[0].id
+
+  const empty = await call('/api/tip', { user: 'u1', method: 'POST', body: { actId, message: '   ' } })
+  assert.equal(empty.status, 400)
+
+  const unknown = await call('/api/tip', { user: 'u1', method: 'POST', body: { actId: 'bestaat-niet', message: 'hoi' } })
+  assert.equal(unknown.status, 404)
+
+  const foreign = await call('/api/tip', {
+    user: 'u1',
+    method: 'POST',
+    body: { actId, message: 'hoi' },
+    origin: 'https://kwaad.example',
+  })
+  assert.equal(foreign.status, 403)
+})
+
+test('elke 2026-act heeft een soort optreden en dat is aan te passen', async () => {
+  const data = await state('u1')
+  assert.ok(data.acts.every((a) => a.kind), 'elke act hoort een soort te hebben')
+  assert.ok(data.acts.some((a) => a.kind === 'theater-dans'))
+
+  // Alleen de categorieën die Lowlands zelf op lowlands.nl/acts gebruikt, en geen
+  // oude waarden als dj, cabaret of theater meer.
+  const KINDS = new Set(['muziek', 'comedie', 'wetenschap', 'theater-dans', 'film', 'kunst', 'specials', 'talks', 'literatuur', 'onbekend'])
+  assert.ok(data.acts.every((a) => KINDS.has(a.kind)), 'elk soort hoort bij de categorieën van Lowlands')
+  assert.ok(!data.acts.some((a) => ['dj', 'cabaret', 'stand-up', 'theater', 'dans', 'overig'].includes(a.kind)))
+  // De oefendata zijn wél overal ingedeeld; onbekend is alleen voor acts zonder bron.
+  assert.ok(
+    data.acts.filter((a) => a.edition === '2026').every((a) => a.kind !== 'onbekend'),
+    'de oefendata hebben overal een bepaald soort',
+  )
+  assert.ok(data.acts.some((a) => a.kind === 'muziek'))
+  assert.ok(data.acts.some((a) => a.genre), 'een deel van de acts hoort een muzieksoort te hebben')
+
+  const act = data.acts.find((a) => a.kind === 'muziek')
+  const changed = await call('/api/act-kind', { user: 'u1', method: 'POST', body: { actId: act.id, kind: 'comedie' } })
+  assert.equal(changed.status, 200)
+
+  const other = await state('u2')
+  assert.equal(other.acts.find((a) => a.id === act.id).kind, 'comedie')
+
+  const bad = await call('/api/act-kind', { user: 'u1', method: 'POST', body: { actId: act.id, kind: 'onzin' } })
+  assert.equal(bad.status, 400)
+})
+
+test('de back-up bevat tips en soorten', async () => {
+  const dump = await call('/api/export', { user: 'u1' })
+  assert.equal(dump.status, 200)
+  assert.ok(Array.isArray(dump.data.tips))
+  assert.ok(dump.data.tips.length >= 1)
+  assert.ok(dump.data.acts.some((a) => a.kind === 'comedie'))
+  // Geïmporteerde acts zonder soort in de bron blijven eerlijk onbekend.
+  assert.ok(dump.data.acts.some((a) => a.kind === 'onbekend'), 'een act zonder bron voor het soort blijft onbekend')
+})

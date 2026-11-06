@@ -1,0 +1,22 @@
+{
+  "name": "lowlands-planner",
+  "main": "dist/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lowlands-planner",
+      "database_id": "1bb43db4-f3d3-4e1e-ac69-7127500d10ad"
+    }
+  ],
+  "vars": {
+    "FREEBUFF_CLIENT_ID": "dd23d74e-9450-426c-b2ea-7129b6be22e6",
+    "FREEBUFF_ISSUER": "https://freebuff.com/oidc",
+    "APP_ORIGIN": "http://localhost:8787"
+  }
+}

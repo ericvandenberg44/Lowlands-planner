@@ -1,0 +1,2534 @@
+// Lowlands Planner — client
+// Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
+const LEVELS = [
+  { score: 5, label: 'Favoriet', color: '#a855f7' },
+  { score: 4, label: 'Heel graag', color: '#22c55e' },
+  { score: 3, label: 'Interessant', color: '#eab308' },
+  { score: 2, label: 'Twijfel', color: '#f97316' },
+  { score: 1, label: 'Overslaan', color: '#ef4444' },
+]
+const UNRATED_COLOR = '#64748b'
+
+// De categorieën die Lowlands zelf op lowlands.nl/acts gebruikt. Muziek is de
+// standaard; de rest zet je per act zelf.
+const ACT_KINDS = [
+  ['muziek', 'Muziek'],
+  ['comedie', 'Comedie'],
+  ['wetenschap', 'Wetenschap'],
+  ['theater-dans', 'Theater & dans'],
+  ['film', 'Film'],
+  ['kunst', 'Kunst'],
+  ['specials', 'Specials'],
+  ['talks', 'Talks'],
+  ['literatuur', 'Literatuur'],
+  ['onbekend', 'Soort onbekend'],
+]
+
+// Waarden uit eerdere versies en uit de oefendata blijven werken.
+const KIND_ALIASES = {
+  dj: 'muziek',
+  cabaret: 'comedie',
+  'stand-up': 'comedie',
+  theater: 'theater-dans',
+  dans: 'theater-dans',
+  overig: 'specials',
+}
+
+// Onbekend blijft onbekend: de app verzint geen categorie voor een artiest.
+function normalizeKind(kind) {
+  const value = KIND_ALIASES[kind] || kind || ''
+  return ACT_KINDS.some(([v]) => v === value) ? value : 'onbekend'
+}
+
+const WEEKDAY_SHORT = ['zo', 'ma', 'di', 'wo', 'do', 'vr', 'za']
+const WEEKDAY_LONG = ['zondag', 'maandag', 'dinsdag', 'woensdag', 'donderdag', 'vrijdag', 'zaterdag']
+const MONTH_LONG = [
+  'januari',
+  'februari',
+  'maart',
+  'april',
+  'mei',
+  'juni',
+  'juli',
+  'augustus',
+  'september',
+  'oktober',
+  'november',
+  'december',
+]
+
+// De dagen hangen aan de editie: 2026 is vr 21 t/m zo 23 augustus.
+let DAYS = buildDays(null)
+
+function buildDays(festival) {
+  const start = new Date(String((festival && festival.startDate) || '2027-08-20') + 'T12:00:00Z')
+  if (Number.isNaN(start.getTime())) return []
+  return [0, 1, 2].map((offset) => {
+    const date = new Date(start.getTime() + offset * 86400000)
+    return {
+      day: offset + 1,
+      label: `${WEEKDAY_SHORT[date.getUTCDay()]} ${date.getUTCDate()}`,
+      long: `${WEEKDAY_LONG[date.getUTCDay()]} ${date.getUTCDate()} ${MONTH_LONG[date.getUTCMonth()]}`,
+    }
+  })
+}
+
+function dateRange(festival) {
+  const days = buildDays(festival)
+  if (!days.length) return ''
+  return `${days[0].label} – ${days[2].label} ${MONTH_LONG[new Date(festival.endDate + 'T12:00:00Z').getUTCMonth()]}`
+}
+
+function editionOption(id) {
+  const options = (state.data && state.data.edition && state.data.edition.options) || []
+  return options.find((o) => o.id === id) || null
+}
+
+// Kleur per festivaldag: koele tinten, bewust ver buiten paars, groen, geel,
+// oranje en rood — die zijn al van de beoordelingen.
+const DAY_COLORS = { 1: '#38bdf8', 2: '#2dd4bf', 3: '#818cf8' }
+
+const STATUS_LABEL = { confirmed: 'BEVESTIGD', rumor: 'GERUCHT', speculation: 'SPECULATIE', cancelled: 'AFGELAST' }
+
+const state = {
+  data: null,
+  artistInfo: null,
+  artistInfoLoading: false,
+  hideSkipped: false,
+  printMenu: false,
+  authRequired: false,
+  tab: 'dashboard',
+  day: 1,
+  query: '',
+  sheetActId: null,
+  lastSync: null,
+  busy: false,
+  preview: null,
+  offline: false,
+  importEdition: null,
+  importMode: 'merge',
+  artFilter: 'alles',
+  unratedWho: 'mij',
+  kindFilter: 'alles',
+  artDay: 'alles',
+  artStage: 'alles',
+  schemaFilter: 'alles',
+  scrollToNow: false,
+  follow: true,
+  programmaticUntil: 0,
+  noteDraft: null,
+  tipDraft: null,
+  newsFilter: 'alles',
+  newsForm: false,
+  newsKind: 'nieuws',
+  newsDraft: { title: '', summary: '', date: todayISO(), source: '', alert: false },
+}
+
+const $app = () => document.getElementById('app')
+
+/* ------------------------------- boot ------------------------------------ */
+
+loadCache()
+render()
+fetchState()
+fetchArtistInfo()
+setInterval(() => {
+  if (document.visibilityState === 'visible' && !state.authRequired) fetchState(true)
+}, 20000)
+
+setInterval(() => {
+  if (document.visibilityState !== 'visible' || state.authRequired || !state.data) return
+  tickSchema()
+  checkNearStart()
+}, 15000)
+
+// Zelf door het schema bladeren pauzeert het automatisch volgen; de knop
+// "Nu" brengt je terug.
+document.addEventListener(
+  'scroll',
+  (event) => {
+    const el = event.target
+    if (!el || !el.classList || !el.classList.contains('grid-wrap')) return
+    if (Date.now() < state.programmaticUntil) return
+    pauseFollow()
+  },
+  true,
+)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !state.authRequired) fetchState(true)
+})
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
+  // Een tik op de systeemmelding opent de app bij de act waar de tip over gaat.
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event.data || {}
+    if (data.type === 'open-act' && data.actId) {
+      state.sheetActId = data.actId
+      render()
+    }
+  })
+}
+
+function loadCache() {
+  state.follow = localStorage.getItem('ll27:follow') !== '0'
+  try {
+    const raw = localStorage.getItem('ll27:state')
+    if (!raw) return
+    const cached = JSON.parse(raw)
+    if (cached && cached.festival) {
+      state.data = cached
+      state.offline = true
+      DAYS = buildDays(cached.festival)
+      state.day = defaultDay(cached)
+    }
+  } catch {}
+}
+
+async function fetchState(silent = false) {
+  try {
+    const res = await fetch('/api/state', { headers: { accept: 'application/json' } })
+    if (res.status === 401) {
+      state.authRequired = true
+      state.data = null
+      render()
+      return
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const data = await res.json()
+    state.data = data
+    notifyNewTips(data)
+    DAYS = buildDays(data.festival)
+    if (!state.importEdition) state.importEdition = (data.edition && data.edition.active) || null
+    state.authRequired = false
+    state.offline = false
+    state.lastSync = new Date()
+    if (!data.me) {
+      render()
+      return
+    }
+    state.day = defaultDay(data)
+    localStorage.setItem('ll27:state', JSON.stringify(data))
+    // Staat het detailpaneel open, dan niet opnieuw opbouwen: dan sprong de lijst
+    // terug naar boven en raakte je de plek in je notitie kwijt. De verse data
+    // staat klaar en verschijnt zodra je het paneel sluit.
+    if (state.sheetActId) return
+    render({ keepScroll: Boolean(silent) })
+  } catch (err) {
+    state.offline = true
+    if (!silent) render()
+  }
+}
+
+// Nieuwe tip van Guusje: meteen een melding, ook als je op een ander tabblad staat.
+let knownTipIds = null
+function notifyNewTips(data) {
+  if (!data.me) return
+  const mine = (data.tips || []).filter((t) => t.to_user === data.me.id && t.from_user !== data.me.id)
+  if (knownTipIds) {
+    const fresh = mine.filter((t) => !knownTipIds.has(t.id))
+    if (fresh.length) {
+      const tip = fresh[0]
+      const act = (data.acts || []).find((a) => a.id === tip.act_id)
+      const from = (data.users || []).find((u) => u.id === tip.from_user)
+      const who = from ? from.name : 'Guusje'
+      toast(`${who} tipte je over ${act ? act.name : 'een act'}`)
+      systemNotification(`${who} tipte je`, act ? `${act.name}: ${tip.message}` : tip.message, tip.act_id)
+    }
+  }
+  knownTipIds = new Set(mine.map((t) => t.id))
+}
+
+function defaultDay(data) {
+  const start = new Date((data.festival && data.festival.startDate) || '2027-08-20T00:00:00+02:00')
+  const now = new Date()
+  const diff = Math.floor((now - start) / 86400000)
+  if (diff >= 0 && diff <= 2) return diff + 1
+  return state.day || 1
+}
+
+/* ------------------------------- render ---------------------------------- */
+
+function render({ keepScroll = false } = {}) {
+  // Het detailpaneel wordt bij elke render opnieuw opgebouwd. Zonder dit sprong
+  // de lijst terug naar boven zodra er iets binnenkwam of je een beoordeling gaf.
+  const openSheet = document.querySelector('.sheet')
+  const sheetScroll = openSheet ? openSheet.scrollTop : 0
+  // Ook de pagina zelf en de tijdas van het schema blijven staan bij een
+  // achtergrondverversing; alleen bij het wisselen van tab of dag beginnen we boven.
+  const pageScroll = keepScroll ? window.scrollY : 0
+  const gridScroll = keepScroll ? (document.querySelector('.grid-wrap')?.scrollLeft ?? 0) : 0
+  if (state.authRequired) {
+    $app().innerHTML = authView()
+    return
+  }
+  if (!state.data) {
+    $app().innerHTML = `<div class="loading"><div class="spinner"></div><p>Planner laden…</p></div>`
+    return
+  }
+  if (!state.data.me) {
+    $app().innerHTML = joinView()
+    return
+  }
+  $app().innerHTML = shellView()
+  if (sheetScroll) {
+    const next = document.querySelector('.sheet')
+    if (next) next.scrollTop = sheetScroll
+  }
+  bindFocus()
+  scrollSchemaToNow()
+  if (keepScroll) {
+    if (pageScroll) window.scrollTo(0, pageScroll)
+    const wrap = document.querySelector('.grid-wrap')
+    if (wrap && gridScroll) wrap.scrollLeft = gridScroll
+  }
+}
+
+function shellView() {
+  const data = state.data
+  const unread = (data.changes || []).filter((c) => c.isNew)
+  const view =
+    state.tab === 'artiesten'
+      ? artiestenView()
+      : state.tab === 'schema'
+        ? schemaTabView()
+        : state.tab === 'ons'
+          ? onsView()
+          : state.tab === 'plattegrond'
+            ? plattegrondView()
+            : state.tab === 'instellingen'
+              ? instellingenView()
+              : dashboardView()
+  return `
+    ${topbarView(unread)}
+    <main>${view}</main>
+    ${navView()}
+    ${state.sheetActId ? sheetView(state.sheetActId) : ''}
+  `
+}
+
+function topbarView(unread) {
+  const dotClass = state.offline ? 'dot stale' : 'dot'
+  const syncText = state.offline ? 'offline' : state.lastSync ? timeAgo(state.lastSync) : 'live'
+  const partner = partnerName()
+  const pending = state.data.edition && state.data.edition.pendingSwitch
+  const alerts = unreadNewsAlerts()
+
+  return `
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <div class="brand-line">
+            <img class="brand-mark" src="/logo.svg" alt="" width="26" height="26" />
+            <strong class="wordmark">LOWLANDS</strong>
+            <span class="brand-tag">PLANNER</span>
+          </div>
+          <span>${esc(dateRange(state.data.festival))} · ${esc(state.data.me.name)}${partner ? ' & ' + esc(partner) : ''}</span>
+        </div>
+        <div class="sync"><span class="${dotClass}"></span>${esc(syncText)}</div>
+      </div>
+      ${
+        pending
+          ? `<button class="change-banner" data-act="switch-edition" data-edition="${esc(pending.edition)}">
+              <span>🔔</span>
+              <span><b>Eerste namen ${esc(pending.edition)}</b> zijn binnen — 2026 afsluiten?</span>
+              <span class="chev">›</span>
+            </button>`
+          : ''
+      }
+      ${
+        alerts.length
+          ? `<button class="change-banner" data-act="tab" data-tab="dashboard">
+              <span>🔔</span>
+              <span><b>${esc(userById(alerts[0].user_id))}</b> waarschuwt je voor belangrijk nieuws</span>
+              <span class="chev">›</span>
+            </button>`
+          : ''
+      }
+      ${
+        unread.length
+          ? `<button class="change-banner" data-act="tab" data-tab="instellingen">
+              <span>⚠</span>
+              <span><b>${unread.length} wijziging${unread.length === 1 ? '' : 'en'}</b> in de programmering</span>
+              <span class="chev">›</span>
+            </button>`
+          : ''
+      }
+    </header>
+  `
+}
+
+function navView() {
+  const alerts = unreadNewsAlerts().length
+  const tabs = [
+    ['dashboard', '🏠', 'Dashboard', alerts],
+    ['artiesten', '🎤', 'Artiesten'],
+    ['schema', '🗓️', 'Blokkenschema'],
+    ['ons', '👥', 'Ons programma'],
+    ['plattegrond', '🗺️', 'Plattegrond'],
+    ['instellingen', '⚙️', 'Instellingen'],
+  ]
+  return `<nav class="nav">${tabs
+    .map(
+      ([id, ico, label, badge]) =>
+        `<button data-act="tab" data-tab="${id}" class="${state.tab === id ? 'active' : ''}"><span class="ico">${ico}${
+          badge ? `<span class="nav-dot">${badge}</span>` : ''
+        }</span>${label}</button>`,
+    )
+    .join('')}</nav>`
+}
+
+function dayChips() {
+  const counts = {}
+  for (const act of scheduled()) counts[act.day] = (counts[act.day] || 0) + 1
+  return `<div class="daychips">${DAYS.map(
+    (d) =>
+      `<button class="chip day-chip ${state.day === d.day ? 'active' : ''}" data-act="day" data-day="${d.day}" style="--day:${dayColor(
+        d.day,
+      )}"><span class="day-dot"></span>${d.label} <span class="sub">${counts[d.day] || 0}</span></button>`,
+  ).join('')}</div>`
+}
+
+/* ------------------------------- aanloop -------------------------------- */
+
+// Eén korte regel in de merkkaart, in plaats van een eigen kaart onder de hero.
+function countdownLine() {
+  const festival = state.data.festival
+  const start = new Date(festival.startDate + 'T12:00:00+02:00')
+  const end = new Date(festival.endDate + 'T23:59:59+02:00')
+  const now = new Date()
+  if (now > end) return `Oefenstand · ${festival.name} is geweest`
+  const days = Math.ceil((start - now) / 86400000)
+  if (days > 1) return `Nog ${days} dagen`
+  if (days >= 0) return 'Het is bijna zover'
+  return 'Het is nu'
+}
+
+// De vraag die komt zodra er een bevestigde act voor de volgende editie in de app staat.
+function switchPromptView() {
+  const pending = state.data.edition && state.data.edition.pendingSwitch
+  if (!pending) return ''
+  const next = editionOption(pending.edition)
+  const names = (pending.names || []).join(', ')
+  return `<div class="card" style="margin-bottom:12px;border-color:#ff3d8b">
+    <b>Eerste namen voor ${esc(next ? next.name : pending.edition)}</b>
+    <p class="hint" style="margin:6px 0 10px">${pending.count} bevestigde act${pending.count === 1 ? '' : 's'}${
+      names ? ': ' + esc(names) : ''
+    }. Kunnen we ${esc(state.data.festival.name)} afsluiten en ${esc(next ? next.name : pending.edition)} gaan starten?</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn pink" data-act="switch-edition" data-edition="${esc(pending.edition)}">Ja, start ${esc(pending.edition)}</button>
+      <button class="btn ghost" data-act="dismiss-switch">Nog even bij ${esc(state.data.festival.edition || 'deze editie')} blijven</button>
+    </div>
+  </div>`
+}
+
+function clashCard(c) {
+  return `<div class="clash"><b>${esc(c.a.name)} ↔ ${esc(c.b.name)}</b><span>${DAYS[c.a.day - 1].label} · ${fmt(c.a.start_min)}–${fmt(c.a.end_min)} vs ${fmt(
+    c.b.start_min,
+  )}–${fmt(c.b.end_min)} · ${esc(stageName(c.a.stage_id))} / ${esc(stageName(c.b.stage_id))}</span></div>`
+}
+
+/* ------------------------------ programma -------------------------------- */
+
+// De merkkaart bovenaan het dashboard: het woordbeeld van de festival huisstijl,
+// met de data en de plek eronder.
+function brandHero() {
+  const festival = state.data.festival
+  return `<div class="hero">
+    <div class="hero-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <span class="hero-kicker">A campingflight to</span>
+    <strong class="wordmark hero-word">LOWLANDS</strong>
+    <span class="hero-sub">${esc(festival.name)} · ${esc(dateRange(festival))} · ${esc(festival.location)}</span>
+    <span class="hero-count">${esc(countdownLine())}</span>
+  </div>`
+}
+
+/* ------------------------------ dashboard -------------------------------- */
+
+function dashboardView() {
+  const partner = partnerName()
+  const acts = scheduled()
+  const favs = acts.filter((a) => myScore(a.id) === 5)
+  const both = acts.filter((a) => myScore(a.id) >= 4 && partnerScore(a.id) >= 4)
+  const unrated = (state.data.acts || []).filter((a) => !a.cancelled && myScore(a.id) === 0).length
+  const differ = acts.filter(disagree).length
+
+  return `
+    ${brandHero()}
+    ${liveCard()}
+    ${tipsCard()}
+    <div class="stat-strip">
+      <span><b>${favs.length}</b> Favorieten</span>
+      <span><b>${both.length}</b> Beiden 4+</span>
+      <span><b>${unrated}</b> Nog niet</span>
+      <span><b>${differ}</b> Verschil</span>
+    </div>
+    <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
+    ${nieuwsView()}
+  `
+}
+
+// Wat speelt er nu, en wat is het eerstvolgende optreden dat jullie hebben
+// uitgekozen? Buiten de festivaldagen blijft dit een eerlijke vooruitblik.
+function liveCard() {
+  const now = nowInfo()
+  const acts = scheduled()
+  const picked = (a) => (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4
+  const current = now
+    ? acts.filter((a) => a.day === now.day && a.start_min <= now.minute && (a.end_min ?? a.start_min + 45) > now.minute)
+    : []
+  const next = now
+    ? acts.filter((a) => a.day === now.day && a.start_min > now.minute && picked(a)).sort(byStart)[0]
+    : acts.filter(picked).sort(byStart)[0]
+
+  // Buiten de festivaldagen zeggen we niets op het dashboard; de uitleg staat
+  // waar hij hoort: boven het schema zelf.
+  if (!now) return ''
+
+  const minutes = next ? next.start_min - now.minute : null
+  return `<div class="card live-card" style="margin-top:12px">
+    <span class="label" style="margin-top:0">Nu · ${esc(DAYS[now.day - 1].long)} ${fmt(now.minute)}</span>
+    ${
+      current.length
+        ? current
+            .map(
+              (a) => `<div class="live-now"><b>${esc(a.name)}</b><span>${esc(stageName(a.stage_id))} · tot ${fmt(a.end_min)}</span></div>`,
+            )
+            .join('')
+        : '<p class="hint" style="margin:0">Even geen optreden op dit moment.</p>'
+    }
+    ${
+      next
+        ? `<div class="live-next ${minutes != null && minutes <= 30 ? 'soon' : ''}">
+            <span class="label">Hierna · over ${minutes} min</span>
+            <b>${esc(next.name)}</b> <span class="hint">${esc(stageName(next.stage_id))} · ${fmt(next.start_min)}</span>
+          </div>`
+        : ''
+    }
+  </div>`
+}
+
+// Tips van Guusje staan bovenaan het dashboard, tot je ze gezien hebt.
+function tipsCard() {
+  const tips = unreadTips()
+  if (!tips.length) return ''
+  return `<div class="card tip-card" style="margin-top:12px">
+    <b>💡 ${esc(partnerName())} tipte je</b>
+    ${tips
+      .slice(0, 3)
+      .map((t) => {
+        const act = findAct(t.act_id)
+        return `<div class="tip-item unread">
+          <b>${esc(act ? act.name : 'Onbekende act')}</b> <span class="hint">${esc(shortDate(t.created_at))}</span>
+          <p>${esc(t.message)}</p>
+          ${act ? `<button class="chip" data-act="open" data-id="${esc(t.act_id)}">Bekijk</button>` : ''}
+        </div>`
+      })
+      .join('')}
+    <button class="btn ghost" style="margin-top:8px;width:100%" data-act="tips-seen">Gezien</button>
+  </div>`
+}
+
+/* ------------------------------ artiesten -------------------------------- */
+
+function artiestenView() {
+  const q = state.query.trim().toLowerCase()
+  const all = (state.data.acts || []).filter((a) => !a.cancelled)
+  // Deze tab kijkt altijd over alle dagen; de lijst is per dag gegroepeerd.
+  const base = all
+  const matches = q
+    ? all.filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          String(a.genre || '').toLowerCase().includes(q) ||
+          kindLabel(a.kind).toLowerCase().includes(q),
+      )
+    : base
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const list = applyArtFilter(matches)
+    .filter((a) => state.kindFilter === 'alles' || normalizeKind(a.kind) === state.kindFilter)
+    .filter((a) => state.artDay === 'alles' || a.day === Number(state.artDay))
+    .filter((a) => state.artStage === 'alles' || a.stage_id === state.artStage)
+  const mineOpen = all.filter((a) => myScore(a.id) === 0)
+  const partnerOpen = partnerId() ? all.filter((a) => partnerScore(a.id) === 0) : []
+  const bothOpen = mineOpen.filter((a) => partnerScore(a.id) === 0)
+  const unknownKind = all.filter((a) => normalizeKind(a.kind) === 'onbekend').length
+  const counts = {
+    alles: all.length,
+    onbeoordeeld: mineOpen.length,
+    favorieten: all.filter((a) => myScore(a.id) === 5).length,
+    verschil: all.filter(disagree).length,
+  }
+  const filters = [
+    ['alles', 'Alles', counts.alles],
+    ['onbeoordeeld', 'Onbeoordeeld', counts.onbeoordeeld],
+    ['favorieten', 'Favorieten', counts.favorieten],
+    ['verschil', 'Verschil', counts.verschil],
+  ]
+  const groups = DAYS.map((d) => ({ d, acts: list.filter((a) => a.day === d.day).sort(byStart) })).filter((g) => g.acts.length)
+  const loose = list.filter((a) => a.day == null)
+  const pickedDay = DAYS.find((d) => String(d.day) === state.artDay)
+  const pickedStage = stages.find((s) => s.id === state.artStage)
+  const scope =
+    (q ? `voor “${esc(state.query.trim())}”` : state.artFilter === 'onbeoordeeld' ? unratedScope() : pickedDay ? `op ${esc(pickedDay.label)}` : 'over alle dagen') +
+    (pickedStage ? ` · ${esc(pickedStage.name)}` : '')
+
+  return `
+    <div class="filters">
+      ${filters
+        .map(
+          ([id, label, n]) =>
+            `<button class="chip ${state.artFilter === id ? 'active' : ''}" data-act="art-filter" data-filter="${id}">${label} <span class="sub">${n}</span></button>`,
+        )
+        .join('')}
+    </div>
+    <div class="filter-row">
+      <select class="field" id="art-day" data-act="art-day" aria-label="Filter op dag">
+        <option value="alles" ${state.artDay === 'alles' ? 'selected' : ''}>Alle dagen</option>
+        ${DAYS.map(
+          (d) => `<option value="${d.day}" ${state.artDay === String(d.day) ? 'selected' : ''}>${esc(d.label)}</option>`,
+        ).join('')}
+      </select>
+      <select class="field" id="art-stage" data-act="art-stage" aria-label="Filter op podium">
+        <option value="alles" ${state.artStage === 'alles' ? 'selected' : ''}>Alle podia</option>
+        ${stages
+          .map(
+            (s) => `<option value="${s.id}" ${state.artStage === s.id ? 'selected' : ''}>${esc(s.name)}</option>`,
+          )
+          .join('')}
+      </select>
+    </div>
+    <select class="field kind-filter" id="kind-filter" aria-label="Soort optreden">
+      <option value="alles">Alle soorten optredens</option>
+      ${ACT_KINDS.map(([value, label]) => `<option value="${value}" ${state.kindFilter === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+    </select>
+    ${
+      unknownKind
+        ? `<button class="chip ${state.kindFilter === 'onbekend' ? 'active' : ''}" data-act="kind-filter" data-kind="onbekend">${unknownKind} zonder soort</button>`
+        : ''
+    }
+    ${
+      state.artFilter === 'onbeoordeeld' && partnerId()
+        ? `<div class="filters subfilters">
+            ${[
+              ['mij', `${state.data.me.name} nog`, mineOpen.length],
+              ['partner', `${partnerName()} nog`, partnerOpen.length],
+              ['beiden', 'Beiden nog', bothOpen.length],
+            ]
+              .map(
+                ([id, label, n]) =>
+                  `<button class="chip ${state.unratedWho === id ? 'active' : ''}" data-act="unrated-who" data-who="${id}">${esc(label)} <span class="sub">${n}</span></button>`,
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+    <div style="margin-top:10px">
+      <input class="field" id="search" type="search" placeholder="Zoek een artiest, alle dagen…" value="${esc(state.query)}" />
+    </div>
+    <div class="search-head">
+      <b>${list.length}</b> ${list.length === 1 ? 'artiest' : 'artiesten'} ${scope}
+      ${q ? '<button class="chip" data-act="clear-search">Wissen</button>' : ''}
+    </div>
+    ${list.length ? groups.map((g) => dayGroup(g.d, g.acts, false)).join('') : emptyArtView()}
+    ${loose.length ? `<div class="section-title"><b>Nog geen dag</b> · ${loose.length}</div>${loose.map((a) => actRow(a)).join('')}` : ''}
+  `
+}
+
+function applyArtFilter(list) {
+  if (state.artFilter === 'onbeoordeeld') {
+    const who = partnerId() ? state.unratedWho : 'mij'
+    if (who === 'partner') return list.filter((a) => partnerScore(a.id) === 0)
+    if (who === 'beiden') return list.filter((a) => myScore(a.id) === 0 && partnerScore(a.id) === 0)
+    return list.filter((a) => myScore(a.id) === 0)
+  }
+  if (state.artFilter === 'favorieten') return list.filter((a) => myScore(a.id) === 5)
+  if (state.artFilter === 'verschil') return list.filter(disagree)
+  return list
+}
+
+function disagree(a) {
+  const mine = myScore(a.id)
+  const theirs = partnerScore(a.id)
+  return Boolean(mine && theirs && mine !== theirs)
+}
+
+function unratedScope() {
+  if (state.unratedWho === 'partner' && partnerId()) return `die ${esc(partnerName())} nog moet beoordelen`
+  if (state.unratedWho === 'beiden') return 'die jullie beiden nog moeten beoordelen'
+  return 'die jij nog moet beoordelen'
+}
+
+function emptyArtView() {
+  if (state.artFilter === 'onbeoordeeld') {
+    if (state.unratedWho === 'partner' && partnerId()) return `<div class="empty">${esc(partnerName())} heeft alles beoordeeld. Netjes.</div>`
+    if (state.unratedWho === 'beiden') return '<div class="empty">Niets meer open bij jullie beiden.</div>'
+    return '<div class="empty">Alles is beoordeeld. Netjes.</div>'
+  }
+  if (state.artFilter === 'favorieten') return '<div class="empty">Nog geen favorieten. Tik op een artiest en kies “Favoriet”.</div>'
+  if (state.artFilter === 'verschil') return '<div class="empty">Geen meningsverschillen — of er is nog te weinig beoordeeld.</div>'
+  return '<div class="empty">Geen artiest gevonden. Zoek op een andere naam of kies een andere dag.</div>'
+}
+
+function dayGroup(d, acts, showDay) {
+  if (!acts.length) return ''
+  return `<div class="section-title"><b style="color:${dayColor(d.day)}">${esc(d.label)}</b> · ${esc(d.long)}</div>
+    ${acts.map((a) => actRow(a, showDay)).join('')}`
+}
+
+/* ---------------------------- blokkenschema ------------------------------- */
+
+function schemaTabView() {
+  const dayActs = (state.data.acts || []).filter((a) => a.day === state.day && !a.cancelled)
+  const filtered = applySchemaFilter(dayActs).filter((a) => !state.hideSkipped || !isSkipped(a.id))
+  return `
+    ${dayChips()}
+    <div class="filters">
+      ${[
+        ['alles', 'Alles'],
+        ['mijn', state.data.me.name],
+        ['partner', partnerName() || 'Guusje'],
+        ['samen', 'Beiden 4+'],
+        ['favorieten', 'Favorieten'],
+      ]
+        .map(
+          ([id, label]) =>
+            `<button class="chip ${state.schemaFilter === id ? 'active' : ''}" data-act="schema-filter" data-filter="${id}">${esc(label)}</button>`,
+        )
+        .join('')}
+      <button class="chip" data-act="print-menu" aria-expanded="${state.printMenu ? 'true' : 'false'}">🖨 Printen</button>
+      <button class="chip icon-chip ${state.hideSkipped ? 'active' : ''}" data-act="toggle-skipped" aria-pressed="${
+        state.hideSkipped ? 'true' : 'false'
+      }" title="Acts die je overslaat verbergen" aria-label="Acts die je overslaat verbergen">🚫</button>
+    </div>
+    ${state.printMenu ? printMenuView() : ''}
+    <div class="schema-key"><span><i class="k-bar"></i>jouw beoordeling</span><span><i class="k-dot"></i>${esc(
+      partnerName() || 'Guusje',
+    )}</span><span><b class="k-bang">!</b> botsing</span></div>
+    ${liveBar()}
+    ${schemaView(dayActs, filtered)}
+  `
+}
+
+// De twee printstanden achter één knop, zodat de filterrij kort blijft.
+function printMenuView() {
+  return `<div class="card print-menu">
+    <span class="label" style="margin-top:0">Printen of pdf maken</span>
+    <div class="filters">
+      <button class="btn" data-act="print-schema" data-scope="filter">Zoals gefilterd</button>
+      <button class="btn ghost" data-act="print-schema" data-scope="top">Alleen favorieten + heel graag</button>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Wit papier, zwarte tekst en alleen de beoordelingskleuren. Eén pagina per festivaldag, liggend A4.</p>
+    <button class="chip" data-act="print-menu" style="margin-top:8px">Sluiten</button>
+  </div>`
+}
+
+function applySchemaFilter(acts) {
+  if (state.schemaFilter === 'mijn') return acts.filter((a) => myScore(a.id) > 0)
+  if (state.schemaFilter === 'partner') return acts.filter((a) => partnerScore(a.id) > 0)
+  if (state.schemaFilter === 'samen') return acts.filter((a) => myScore(a.id) >= 4 && partnerScore(a.id) >= 4)
+  if (state.schemaFilter === 'favorieten') return acts.filter((a) => myScore(a.id) === 5)
+  return acts
+}
+
+function liveBar() {
+  const now = nowInfo()
+  return `<div class="live-bar">
+    <button class="chip ${state.follow ? 'active' : ''}" data-act="follow">${state.follow ? '⏸ Volgen' : '▶ Volgen'}</button>
+    <button class="chip" data-act="now" ${now ? '' : 'disabled'}>⌖ Nu</button>
+    <span class="hint">${
+      now ? `Het is nu ${fmt(now.minute)} · ${esc(DAYS[now.day - 1].long)}` : 'Buiten de festivaldagen staat de tijdas stil'
+    }</span>
+  </div>`
+}
+
+// Net als het schema op het festivalterrein: podia onder elkaar, de tijd loopt
+// van links naar rechts. 1 minuut = 1,35 px, dus een uur is 81 px.
+const GRID_PX_PER_MIN = 1.35
+
+function schemaView(dayActs, filtered) {
+  if (!dayActs.length) {
+    return `<div class="empty" style="margin-top:14px">Nog geen acts met datum op deze dag. Importeer de programmering zodra Lowlands namen bekendmaakt (Instellingen → Programma bijwerken).</div>`
+  }
+
+  const starts = dayActs.map((a) => Number(a.start_min)).filter(Number.isFinite)
+  const ends = dayActs.map((a) => Number(a.end_min == null ? Number(a.start_min) + 45 : a.end_min)).filter(Number.isFinite)
+  const from = Math.floor(Math.min(...starts) / 60) * 60
+  const to = Math.ceil(Math.max(...ends) / 60) * 60
+  const width = Math.round((to - from) * GRID_PX_PER_MIN)
+  const hourWidth = Math.round(60 * GRID_PX_PER_MIN)
+
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const rows = []
+  for (const stage of stages) {
+    const acts = filtered.filter((a) => a.stage_id === stage.id).sort((a, b) => a.start_min - b.start_min)
+    if (acts.length) rows.push({ id: stage.id, name: stage.name, acts })
+  }
+  const loose = filtered.filter((a) => !stages.some((s) => s.id === a.stage_id)).sort((a, b) => a.start_min - b.start_min)
+  if (loose.length) rows.push({ id: 'overig', name: 'Overig', acts: loose })
+
+  const ticks = []
+  for (let m = from; m <= to; m += 60) ticks.push(m)
+
+  if (!rows.length) {
+    return `<div class="empty" style="margin-top:14px">Geen acts in deze filter${state.schemaFilter === 'alles' ? '' : ' — kies “Alles” om alles te zien'}.${
+      state.hideSkipped ? ' Zet “Overslaan verbergen” uit om ook de acts te zien die je overslaat.' : ''
+    }</div>`
+  }
+
+  // Alleen op de dag zelf schuift het schema naar de klok en lichten de acts op
+  // die nu bezig zijn. Buiten het festival staat de tijdas gewoon op het begin.
+  const now = nowInfo()
+  const nowMinute = now && now.day === state.day ? now.minute : null
+  const showNow = nowMinute != null && nowMinute >= from && nowMinute <= to
+  const nowLeft = showNow ? Math.round((nowMinute - from) * GRID_PX_PER_MIN) : 0
+  const targetScroll = showNow ? Math.max(0, nowLeft - 120) : 0
+  const overlapIds = overlappingIds(filtered)
+
+  return `
+    <div class="grid-wrap" data-now="${targetScroll}" data-from="${from}" data-to="${to}">
+      <div class="grid">
+        <div class="grid-row head">
+          <div class="grid-label head-label">Podium</div>
+          <div class="grid-lane head-lane" style="width:${width}px;background-size:${hourWidth}px 100%">
+            ${ticks
+              .map((m) => `<span class="grid-tick" style="left:${Math.round((m - from) * GRID_PX_PER_MIN)}px">${hourText(m)}</span>`)
+              .join('')}
+            ${showNow ? `<span class="now-tick" style="left:${nowLeft}px">NU</span>` : ''}
+          </div>
+        </div>
+        ${rows
+          .map(
+            (row) => `<div class="grid-row">
+              <div class="grid-label">${esc(row.name)}</div>
+              <div class="grid-lane" style="width:${width}px;background-size:${hourWidth}px 100%">
+                ${row.acts.map((act) => gridBlock(act, from, showNow ? nowMinute : null, overlapIds.has(act.id))).join('')}
+                ${showNow ? `<span class="now-line" style="left:${nowLeft}px"></span>` : ''}
+              </div>
+            </div>`,
+          )
+          .join('')}
+      </div>
+    </div>
+    <p class="hint" style="margin-top:10px">${
+      showNow ? `Het is nu ${hourText(nowMinute)} — de acts die nu spelen lichten op. ` : ''
+    }Sleep opzij voor de late uren. Kleur = jouw beoordeling, het rondje rechtsboven = ${esc(
+      partnerName() || 'Guusje',
+    )}. Een rood “!” betekent dat twee optredens overlappen waarvan een van jullie er minstens één wil zien (interessant of hoger). Tik op een blok voor beoordeling, notitie en jullie keuze.</p>
+    <div class="grid-legend">${LEVELS.map((l) => `<span><i style="background:${l.color}"></i>${esc(l.label)}</span>`).join('')}<span><i style="background:${UNRATED_COLOR}"></i>Nog niet</span></div>
+  `
+}
+
+// Welke optredens op dezelfde dag overlappen elkaar? Dat markeren we in het
+// schema, maar alleen als het ertoe doet: minstens één van jullie heeft een van
+// beide acts op zijn minst "interessant" (score 3) gezet. Twee acts waar niemand
+// iets mee wil leveren geen "!" op, ook al lopen ze gelijk.
+function overlappingIds(acts) {
+  const ids = new Set()
+  const byDay = {}
+  for (const act of acts) {
+    if (myScore(act.id) >= 3 || partnerScore(act.id) >= 3) (byDay[act.day] ||= []).push(act)
+  }
+  for (const day of Object.values(byDay)) {
+    const sorted = day.slice().sort(byStart)
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        if (sorted[j].start_min >= (sorted[i].end_min ?? sorted[i].start_min + 45)) break
+        ids.add(sorted[i].id)
+        ids.add(sorted[j].id)
+      }
+    }
+  }
+  return ids
+}
+
+function gridBlock(act, from, nowMinute, overlaps) {
+  const start = Number(act.start_min)
+  const end = Number(act.end_min == null ? start + 45 : act.end_min)
+  const mine = myScore(act.id)
+  const theirs = partnerScore(act.id)
+  const choice = choiceOf(act.id)
+  const color = levelColor(mine)
+  const left = Math.round((start - from) * GRID_PX_PER_MIN)
+  const width = Math.max(Math.round((end - start) * GRID_PX_PER_MIN) - 3, 40)
+  const changed = isRecentlyChanged(act.id)
+  const live = nowMinute != null && start <= nowMinute && nowMinute < end
+  const cls = ['blok']
+  if (changed) cls.push('changed')
+  if (live) cls.push('live')
+  if (overlaps) cls.push('overlap')
+  if (choice) cls.push('choice-' + choice)
+
+  return `<button class="${cls.join(' ')}" data-act="open" data-id="${esc(act.id)}" data-start="${start}" data-end="${end}" title="${esc(
+    act.name,
+  )} · ${fmt(start)}–${fmt(end)}${live ? ' · speelt nu' : ''}" style="left:${left}px;width:${width}px;border-left-color:${color};background:${alpha(
+    color,
+    mine ? 0.22 : 0.07,
+  )}">
+    <span class="blok-time">${live ? 'NU · ' : ''}${fmt(start)}</span>
+    <span class="blok-name">${esc(act.name)}</span>
+    ${choice ? `<span class="blok-choice">${esc(choiceLabel(choice))}</span>` : ''}
+    ${overlaps ? '<span class="blok-overlap" title="Overlapt met een ander optreden">!</span>' : ''}
+    ${
+      theirs
+        ? `<span class="blok-theirs" title="${esc(partnerName())}: ${esc(levelLabel(theirs))}" style="background:${levelColor(theirs)}">${esc(
+            initials(partnerName()).slice(0, 1),
+          )}</span>`
+        : ''
+    }
+  </button>`
+}
+
+function alpha(hex, amount) {
+  const raw = String(hex).replace('#', '')
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
+  const num = parseInt(full, 16)
+  if (Number.isNaN(num)) return `rgba(255, 255, 255, ${amount})`
+  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${amount})`
+}
+
+/* -------------------------------- printen -------------------------------- */
+
+// Afdrukstand van het blokkenschema: papier is wit met zwarte tekst. Alleen de
+// beoordelingskleuren van jullie beiden blijven staan — jouw kleur als balk links
+// van het blok, die van Guusje als balk rechts met haar label eronder. De
+// afdruklaag bestaat alleen tijdens het printen en wordt daarna weer weggehaald.
+function printSchema(scope = 'filter') {
+  const sheet = document.createElement('div')
+  sheet.id = 'print-sheet'
+  sheet.innerHTML = printSheetHtml(scope)
+  document.body.appendChild(sheet)
+  const cleanup = () => {
+    sheet.remove()
+    window.removeEventListener('afterprint', cleanup)
+  }
+  window.addEventListener('afterprint', cleanup)
+  window.print()
+}
+
+function printSheetHtml(scope = 'filter') {
+  const days = [1, 2, 3].filter((day) => (state.data.acts || []).some((a) => a.day === day && !a.cancelled))
+  const filterLabel =
+    scope === 'top'
+      ? 'Alleen favorieten en heel graag'
+      : { alles: 'Alle optredens', mijn: state.data.me.name, partner: partnerName() || 'Guusje', samen: 'Samen', favorieten: 'Favorieten' }[
+          state.schemaFilter
+        ] || 'Alle optredens'
+  return `<div class="print-head">
+      <div>
+        <strong class="print-title">Lowlands · blokkenschema</strong>
+        <span class="print-sub">${esc(state.data.festival.name)} · ${esc(state.data.me.name)} &amp; ${esc(
+          partnerName() || 'Guusje',
+        )} · ${esc(dateRange(state.data.festival))}</span>
+      </div>
+      <span class="print-sub">${esc(filterLabel)}</span>
+    </div>
+    ${days.map((day) => printDay(day, scope)).join('')}
+    <div class="print-legend">
+      ${LEVELS.map(
+        (l) => `<span class="print-legend-item"><i style="background:${l.color};border-color:${l.color}"></i>${esc(l.label)}</span>`,
+      ).join('')}
+      <span class="print-legend-item">${`<i style="background:${UNRATED_COLOR};border-color:${UNRATED_COLOR}"></i>`}Nog niet</span>
+      <span class="print-note">Linkerbalk en tijd = jouw beoordeling · rechterbalk met ${esc(
+        initials(partnerName() || 'Guusje'),
+      )} en het label = die van ${esc(partnerName() || 'Guusje')}.</span>
+    </div>`
+}
+
+function printDay(day, scope = 'filter') {
+  const all = (state.data.acts || []).filter((a) => a.day === day && !a.cancelled)
+  // "top" is de compacte afdruk: alleen wat een van jullie beiden favoriet of
+  // heel graag vindt, zodat er een kort lijstje met must-sees op papier staat.
+  const acts = (scope === 'top'
+    ? all.filter((a) => myScore(a.id) >= 4 || partnerScore(a.id) >= 4)
+    : applySchemaFilter(all)
+  ).filter((a) => !state.hideSkipped || !isSkipped(a.id))
+  const label = DAYS[day - 1] ? DAYS[day - 1].long : `Dag ${day}`
+  if (!acts.length)
+    return `<section class="print-day"><h2>${esc(label)}</h2><p>${
+      scope === 'top' ? 'Nog geen favorieten of “heel graag” op deze dag.' : 'Geen optredens in deze selectie.'
+    }</p></section>`
+
+  const starts = acts.map((a) => Number(a.start_min)).filter(Number.isFinite)
+  const ends = acts.map((a) => Number(a.end_min == null ? Number(a.start_min) + 45 : a.end_min)).filter(Number.isFinite)
+  const from = Math.floor(Math.min(...starts) / 60) * 60
+  const to = Math.ceil(Math.max(...ends) / 60) * 60
+  // De breedte van een A4-landscape past ongeveer 960 px: verdeel de dag daarover,
+  // maar nooit breder dan het schermformaat.
+  const pxPerMin = Math.min(GRID_PX_PER_MIN, 960 / Math.max(to - from, 60))
+  const laneWidth = Math.round((to - from) * pxPerMin)
+  const hourWidth = Math.max(Math.round(60 * pxPerMin), 24)
+
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const rows = []
+  for (const stage of stages) {
+    const list = acts.filter((a) => a.stage_id === stage.id).sort((a, b) => a.start_min - b.start_min)
+    if (list.length) rows.push({ name: stage.name, acts: list })
+  }
+  const loose = acts.filter((a) => !stages.some((s) => s.id === a.stage_id)).sort((a, b) => a.start_min - b.start_min)
+  if (loose.length) rows.push({ name: 'Overig', acts: loose })
+
+  const ticks = []
+  for (let m = from; m <= to; m += 60) ticks.push(m)
+
+  return `<section class="print-day">
+    <h2>${esc(label)}</h2>
+    <div class="ps-grid">
+      <div class="ps-row ps-head">
+        <div class="ps-label">Podium</div>
+        <div class="ps-lane" style="width:${laneWidth}px;background-size:${hourWidth}px 100%">
+          ${ticks.map((m) => `<span class="ps-tick" style="left:${Math.round((m - from) * pxPerMin)}px">${hourText(m)}</span>`).join('')}
+        </div>
+      </div>
+      ${rows
+        .map(
+          (row) => `<div class="ps-row">
+            <div class="ps-label">${esc(row.name)}</div>
+            <div class="ps-lane" style="width:${laneWidth}px;background-size:${hourWidth}px 100%">
+              ${row.acts.map((act) => printBlock(act, from, pxPerMin)).join('')}
+            </div>
+          </div>`,
+        )
+        .join('')}
+    </div>
+  </section>`
+}
+
+function printBlock(act, from, pxPerMin) {
+  const start = Number(act.start_min)
+  const end = Number(act.end_min == null ? start + 45 : act.end_min)
+  const theirs = partnerScore(act.id)
+  const mine = levelColor(myScore(act.id))
+  const theirColor = theirs ? levelColor(theirs) : ''
+  const left = Math.round((start - from) * pxPerMin)
+  const width = Math.max(Math.round((end - start) * pxPerMin) - 2, 26)
+  // Kleur op de rand en de tekst, niet op een achtergrond: een printer laat vlakken
+  // vaak weg, randen en tekst komen altijd mee. Jouw beoordeling zit links, die van
+  // Guusje rechts met haar label erbij, zodat je op papier leest wat zij vond.
+  return `<span class="ps-blok" style="left:${left}px;width:${width}px;border-color:${mine};border-left-color:${mine}${
+    theirColor ? `;border-right:5px solid ${theirColor}` : ''
+  }">
+    <span class="ps-time" style="color:${mine}">${fmt(start)}</span>
+    <span class="ps-name">${esc(act.name)}</span>
+    ${
+      theirColor
+        ? `<span class="ps-theirs" style="color:${theirColor}">${esc(initials(partnerName()))} · ${esc(levelLabel(theirs))}</span>`
+        : ''
+    }
+  </span>`
+}
+
+function hourText(min) {
+  return fmt(((Number(min) % 1440) + 1440) % 1440)
+}
+
+// Welke festivaldag is het nu, en hoe laat is het op die dag? Nachtsets horen bij
+// de dag ervoor, dus de dag loopt van 08:00 tot 08:00 en de klok telt door boven
+// de 1440 minuten (01:30 wordt 1530).
+function nowInfo() {
+  const festival = state.data && state.data.festival
+  if (!festival) return null
+  const start = new Date(String(festival.startDate) + 'T00:00:00')
+  if (Number.isNaN(start.getTime())) return null
+  const now = new Date()
+  for (let offset = 0; offset < 3; offset++) {
+    const dayStart = new Date(start.getTime())
+    dayStart.setDate(dayStart.getDate() + offset)
+    const from = dayStart.getTime() + 8 * 3600000
+    if (now.getTime() >= from && now.getTime() < from + 24 * 3600000) {
+      return { day: offset + 1, minute: Math.floor((now.getTime() - dayStart.getTime()) / 60000) }
+    }
+  }
+  return null
+}
+
+function scrollSchemaToNow() {
+  const wrap = document.querySelector('.grid-wrap')
+  if (!wrap) return
+  if (state.scrollToNow) {
+    state.scrollToNow = false
+    scrollWrapTo(wrap, Number(wrap.dataset.now || 0))
+    return
+  }
+  const now = nowInfo()
+  if (state.follow && now && now.day === state.day) scrollWrapTo(wrap, followTarget(wrap, now.minute), 400)
+}
+
+function scrollWrapTo(wrap, left, hold = 700) {
+  state.programmaticUntil = Date.now() + hold
+  wrap.scrollLeft = Math.max(0, left)
+}
+
+function followTarget(wrap, minute) {
+  const from = Number(wrap.dataset.from || 0)
+  const left = Math.round((minute - from) * GRID_PX_PER_MIN)
+  return Math.max(0, left - Math.round((wrap.clientWidth || 320) * 0.3))
+}
+
+// Elke 15 seconden: schuif de nu-lijn en de oplichtende blokken bij zonder de
+// pagina opnieuw op te bouwen. Alleen als je zelf niet net hebt gescrold.
+function tickSchema() {
+  const wrap = document.querySelector('.grid-wrap')
+  if (!wrap) return
+  const from = Number(wrap.dataset.from || 0)
+  const to = Number(wrap.dataset.to || 0)
+  const now = nowInfo()
+  const show = now && now.day === state.day && now.minute >= from && now.minute <= to
+  const left = show ? Math.round((now.minute - from) * GRID_PX_PER_MIN) : null
+  if (left != null) {
+    for (const el of document.querySelectorAll('.now-line, .now-tick')) el.style.left = left + 'px'
+  }
+  for (const el of document.querySelectorAll('.blok[data-start]')) {
+    const live =
+      now != null && now.day === state.day && Number(el.dataset.start) <= now.minute && now.minute < Number(el.dataset.end)
+    el.classList.toggle('live', live)
+  }
+  if (show && state.follow && Date.now() > state.programmaticUntil + 4000) {
+    state.programmaticUntil = Date.now() + 400
+    wrap.scrollLeft = followTarget(wrap, now.minute)
+  }
+}
+
+function pauseFollow() {
+  if (!state.follow) return
+  state.follow = false
+  localStorage.setItem('ll27:follow', '0')
+  const btn = document.querySelector('[data-act="follow"]')
+  if (btn) {
+    btn.textContent = '▶ Volgen'
+    btn.classList.remove('active')
+  }
+}
+
+// Waarschuwing als een gekozen optreden bijna begint: in de app én als
+// systeemmelding, als je daar toestemming voor hebt gegeven.
+const NOTIFIED_KEY = 'll27:notified'
+function checkNearStart() {
+  if (!state.data) return
+  const now = nowInfo()
+  if (!now) return
+  const next = scheduled()
+    .filter((a) => a.day === now.day && a.start_min > now.minute)
+    .filter((a) => (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4)
+    .sort(byStart)[0]
+  if (!next) return
+  const minutes = next.start_min - now.minute
+  if (minutes > 30) return
+  let seen = {}
+  try {
+    seen = JSON.parse(localStorage.getItem(NOTIFIED_KEY) || '{}')
+  } catch {
+    seen = {}
+  }
+  if (seen[next.id] === todayISO()) return
+  seen[next.id] = todayISO()
+  localStorage.setItem(NOTIFIED_KEY, JSON.stringify(seen))
+  toast(`${next.name} begint over ${minutes} min`)
+  systemNotification('Lowlands Planner', `${next.name} begint over ${minutes} minuten (${fmt(next.start_min)})`, next.id)
+}
+
+function actRow(act, showDay = false, extraClass = '') {
+  const mine = myScore(act.id)
+  const theirs = partnerScore(act.id)
+  const changed = isRecentlyChanged(act.id)
+  const meta = [
+    showDay && act.day
+      ? `<span class="tag daytag" style="--day:${dayColor(act.day)}">${esc(DAYS[act.day - 1].label)}</span>`
+      : '',
+    act.stage_id ? `<span class="tag stage">${esc(stageName(act.stage_id))}</span>` : '',
+    choiceOf(act.id) ? `<span class="tag choice-${esc(choiceOf(act.id))}">${esc(choiceLabel(choiceOf(act.id)))}</span>` : '',
+    // In de lijst zegt "bevestigd" niets: wat er staat is bevestigd. Alleen
+    // bijzondere statussen (afgelast, gerucht, verwacht) blijven zichtbaar.
+    act.status === 'confirmed' && !act.cancelled ? '' : statusTag(act),
+    `<span class="tag soort ${normalizeKind(act.kind) === 'onbekend' ? 'soort-onbekend' : ''}">${esc(
+      kindLabel(act.kind),
+    )}</span>`,
+    partnerTippedMe(act.id) ? '<span class="tag tip">💡 getipt</span>' : '',
+    act.genre ? `<span>${esc(act.genre)}</span>` : '',
+    act.country ? `<span>· ${esc(act.country)}</span>` : '',
+  ]
+    .filter(Boolean)
+    .join('')
+
+  return `
+    <button class="act ${extraClass} ${changed ? 'changed' : ''}" data-act="open" data-id="${esc(act.id)}">
+      <div class="act-time">${act.start_min != null ? fmt(act.start_min) : '—'}<small>${act.end_min != null ? fmt(act.end_min) : ''}</small></div>
+      <div class="act-body">
+        <div class="act-name">${esc(act.name)} ${changed ? '<span class="tag new">gewijzigd</span>' : ''}</div>
+        <div class="act-meta">${meta}</div>
+        <div class="scores">
+          ${scorePill(state.data.me.id, mine, 'Jij')}
+          ${state.data.users.length > 1 ? scorePill(partnerId(), theirs, partnerName()) : ''}
+          ${compareTag(mine, theirs)}
+        </div>
+      </div>
+    </button>
+  `
+}
+
+function dayColor(day) {
+  return DAY_COLORS[day] || '#64748b'
+}
+
+function byStart(a, b) {
+  return (a.start_min ?? 0) - (b.start_min ?? 0)
+}
+
+function levelOf(score) {
+  return LEVELS.find((l) => l.score === Number(score)) || null
+}
+
+function levelColor(score) {
+  const level = levelOf(score)
+  return level ? level.color : UNRATED_COLOR
+}
+
+function levelLabel(score) {
+  const level = levelOf(score)
+  return level ? level.label : 'Nog niet'
+}
+
+// Beoordeling als pil: eigen kleur, naam erbij en het label voluit, zodat je in
+// de lijst meteen ziet wat jij en Guusje van een artiest vinden.
+function scorePill(userId, score, label) {
+  const level = levelOf(score)
+  const color = level ? level.color : UNRATED_COLOR
+  return `<span class="score-pill ${level ? 'rated' : 'unrated'}" style="--c:${color}">
+    <span class="score-dot"></span>
+    <span class="who">${esc(label)}</span>
+    <b>${esc(level ? level.label : 'Nog niet')}</b>
+  </span>`
+}
+
+// Eén woord over jullie twee samen: alleen als jullie beiden al beoordeeld hebben.
+function compareTag(mine, theirs) {
+  if (!mine || !theirs) return ''
+  if (mine === theirs) return '<span class="tag agree">eens</span>'
+  if (mine >= 4 && theirs >= 4) return '<span class="tag agree">beiden 4+</span>'
+  return '<span class="tag differ">verschil</span>'
+}
+
+function statusTag(act) {
+  const status = act.cancelled ? 'cancelled' : act.status
+  return `<span class="tag ${esc(status)}">${esc(STATUS_LABEL[status] || status)}</span>`
+}
+
+/* ----------------------------- nieuws & geruchten ------------------------- */
+
+function nieuwsView() {
+  const items = (state.data.news || []).slice().sort(byNewsDate)
+  const alerts = unreadNewsAlerts()
+  const counts = {
+    alles: items.length,
+    nieuws: items.filter((n) => n.kind === 'nieuws').length,
+    gerucht: items.filter((n) => n.kind === 'gerucht').length,
+    belangrijk: items.filter((n) => n.important).length,
+  }
+  const filter = state.newsFilter
+  const list = filter === 'alles' ? items : items.filter((n) => (filter === 'belangrijk' ? n.important : n.kind === filter))
+  const filters = [
+    ['alles', 'Alles'],
+    ['nieuws', 'Nieuws'],
+    ['gerucht', 'Geruchten'],
+    ['belangrijk', 'Belangrijk'],
+  ]
+
+  return `
+    ${switchPromptView()}
+    ${alerts.length ? newsAlertView(alerts) : ''}
+    <div class="daychips" style="margin-top:12px">
+      ${filters
+        .map(
+          ([id, label]) =>
+            `<button class="chip ${filter === id ? 'active' : ''}" data-act="news-filter" data-filter="${id}">${label} <span class="sub">${counts[id]}</span></button>`,
+        )
+        .join('')}
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <b>Nieuws of gerucht?</b>
+      <p class="hint" style="margin:6px 0 0">
+        <b class="kind-news">Nieuws</b> is echt aangekondigd, met bron en datum.
+        <b class="kind-rumor">Gerucht</b> is een aanwijzing die nog niet bevestigd is.
+        Nieuws over een ander festival is geen Lowlands-bevestiging — dat staat er dan bij.
+      </p>
+    </div>
+
+    <div class="section-title">
+      <b>${list.length}</b> bericht${list.length === 1 ? '' : 'en'} · nieuwste bovenaan
+      <button class="chip" style="margin-left:auto;padding:4px 10px;font-size:12px" data-act="news-form">${state.newsForm ? 'Sluiten' : 'Toevoegen'}</button>
+    </div>
+
+    ${state.newsForm ? newsFormView() : ''}
+    ${list.length ? list.map(newsCard).join('') : `<div class="empty">Nog geen berichten in deze filter.</div>`}
+  `
+}
+
+// De bel: alleen meldingen van de ander, en alleen zolang je ze niet hebt gezien.
+function newsAlertView(alerts) {
+  const names = [...new Set(alerts.map((a) => userById(a.user_id)))]
+  const items = []
+  for (const alert of alerts) {
+    const item = (state.data.news || []).find((n) => n.id === alert.news_id)
+    if (item && !items.some((n) => n.id === item.id)) items.push(item)
+  }
+  return `<div class="card news-alert" style="margin-top:12px">
+    <b>🔔 ${esc(names.join(' en '))} waarschuwt je</b>
+    <p class="hint" style="margin:6px 0 10px">${esc(items.map((n) => n.title).join(' · '))}</p>
+    <button class="btn pink" data-act="news-seen">Gezien</button>
+  </div>`
+}
+
+function newsCard(n) {
+  const flagger = n.important && n.flagged_by ? userById(n.flagged_by) : ''
+  const partner = partnerName()
+  const gerucht = n.kind === 'gerucht'
+  return `<article class="news ${gerucht ? 'gerucht' : 'nieuws'} ${n.important ? 'important' : ''}">
+    <div class="news-head">
+      <span class="news-date">${esc(newsDate(n.published_at || n.created_at))}</span>
+      <span class="tag ${gerucht ? 'rumor' : 'news'}">${gerucht ? 'GERUCHT' : 'NIEUWS'}</span>
+      <span class="kind-note">${gerucht ? 'niet bevestigd' : 'officieel bericht'}</span>
+      ${n.important ? '<span class="tag important">BELANGRIJK</span>' : ''}
+    </div>
+    <h3>${esc(n.title)}</h3>
+    ${n.summary ? `<p class="news-summary">${esc(n.summary)}</p>` : ''}
+    <div class="news-foot">
+      ${
+        n.source_url
+          ? `<a href="${esc(n.source_url)}" target="_blank" rel="noopener noreferrer">${esc(n.source_label || 'Bron')} ↗</a>`
+          : ''
+      }
+      ${flagger ? `<span class="hint">Gemarkeerd door ${esc(flagger)}</span>` : ''}
+      <button class="btn ghost news-flag" data-act="news-flag" data-id="${esc(n.id)}" data-important="${n.important ? 1 : 0}">${
+        n.important ? 'Bel eraf' : partner ? `Waarschuw ${esc(partner)}` : 'Markeer belangrijk'
+      }</button>
+    </div>
+  </article>`
+}
+
+function newsFormView() {
+  const d = state.newsDraft
+  return `<div class="card" style="margin-bottom:10px">
+    <span class="label" style="margin-top:0">Titel</span>
+    <input class="field" id="news-title" maxlength="120" placeholder="Waar gaat het over?" value="${esc(d.title)}" />
+    <span class="label">Nieuws of gerucht</span>
+    <div class="badge-row">
+      <button class="chip ${state.newsKind === 'nieuws' ? 'active' : ''}" data-act="news-kind" data-kind="nieuws">Nieuws</button>
+      <button class="chip ${state.newsKind === 'gerucht' ? 'active' : ''}" data-act="news-kind" data-kind="gerucht">Gerucht</button>
+    </div>
+    <span class="label">Datum</span>
+    <input class="field" id="news-date" type="date" value="${esc(d.date)}" />
+    <span class="label">Samenvatting</span>
+    <textarea class="field" id="news-summary" style="min-height:84px;font-family:inherit;font-size:15px" placeholder="Wat is er precies bekend, en wat niet?">${esc(
+      d.summary,
+    )}</textarea>
+    <span class="label">Bron (link)</span>
+    <input class="field" id="news-source" placeholder="https://…" value="${esc(d.source)}" />
+    <label class="check"><input type="checkbox" id="news-alert" ${d.alert ? 'checked' : ''} /> Waarschuw ${esc(
+      partnerName() || 'Guusje',
+    )} meteen</label>
+    <button class="btn" data-act="news-add" style="width:100%;margin-top:12px">Opslaan</button>
+  </div>`
+}
+
+/* ---------------------------- ons programma ------------------------------ */
+
+function onsView() {
+  const partner = partnerId()
+  const acts = scheduled()
+  const chosen = acts.filter((a) => choiceOf(a.id) && choiceOf(a.id) !== 'overslaan')
+  const byStatus = { samen: [], eric: [], guusje: [], apart: [], overslaan: [] }
+  for (const a of acts) {
+    const status = choiceOf(a.id)
+    if (status) byStatus[status].push(a)
+  }
+  const dayChosen = chosen.filter((a) => a.day === state.day).sort(byStart)
+  const clashes = findClashes(chosen)
+  const walks = walkIssues(chosen)
+  const openChoices = acts
+    .filter((a) => !choiceOf(a.id) && (myScore(a.id) >= 4 || partnerScore(a.id) >= 4))
+    .sort(byStart)
+
+  return `
+    <div class="stat-grid" style="margin-top:12px">
+      <div class="stat"><b>${byStatus.samen.length}</b><span>Samen</span></div>
+      <div class="stat"><b>${clashes.length}</b><span>Overlap</span></div>
+      <div class="stat"><b>${walks.length}</b><span>Krappe overstap</span></div>
+      <div class="stat"><b>${openChoices.length}</b><span>Nog te beslissen</span></div>
+    </div>
+    ${dayChips()}
+    <div class="section-title"><b>${esc(DAYS[state.day - 1].long)}</b> · jullie keuzes</div>
+    ${dayChosen.length ? dayChosen.map(onsRow).join('') : '<div class="empty">Nog geen keuzes op deze dag. Tik op een artiest en kies met wie je gaat.</div>'}
+    ${clashes.length ? `<div class="section-title"><b>Conflicten</b> · overlappende keuzes</div>${clashes.map(clashCard).join('')}` : ''}
+    ${walks.length ? `<div class="section-title"><b>Overstappen</b> · te krap of onbekend</div>${walks.map(walkCard).join('')}` : ''}
+    <div class="section-title"><b>Nog te beslissen</b> · 4 of hoger bij een van jullie</div>
+    ${openChoices.length ? openChoices.slice(0, 15).map((a) => actRow(a)).join('') : '<div class="empty">Alles waar jullie warm voor lopen heeft een keuze.</div>'}
+    ${partner ? '' : '<p class="hint">Zodra Guusje meedoet, zie je hier ook zijn of haar beoordelingen en de overlap tussen jullie planning.</p>'}
+  `
+}
+
+// Ons programma gebruikt dezelfde rij als de artiestenlijst, met de dag erbij en
+// de keuze die er al in staat.
+function onsRow(act) {
+  return actRow(act, true, 'ons')
+}
+
+// Looptijden: alleen als jullie ze zelf hebben ingesteld. Anders zeggen we
+// eerlijk dat de overstap onbekend is in plaats van te gokken.
+function walkIssues(acts) {
+  const out = []
+  const byDay = {}
+  for (const a of acts) (byDay[a.day] ||= []).push(a)
+  for (const list of Object.values(byDay)) {
+    const sorted = list.slice().sort(byStart)
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1]
+      const next = sorted[i]
+      if (!prev.stage_id || !next.stage_id || prev.stage_id === next.stage_id) continue
+      const gap = next.start_min - (prev.end_min ?? prev.start_min + 45)
+      if (gap < 0) continue
+      const minutes = routeMinutes(prev.stage_id, next.stage_id)
+      if (minutes == null || gap < minutes) out.push({ prev, next, minutes, gap })
+    }
+  }
+  return out
+}
+
+function walkCard(w) {
+  const label =
+    w.minutes == null
+      ? `afstand ${stageName(w.prev.stage_id)} → ${stageName(w.next.stage_id)} is nog niet ingesteld`
+      : `${w.gap} min overstap, maar ${w.minutes} min lopen`
+  return `<div class="clash walk">
+    <b>${esc(w.prev.name)} → ${esc(w.next.name)}</b>
+    <span>${esc(DAYS[w.next.day - 1].label)} · ${fmt(w.prev.end_min)} → ${fmt(w.next.start_min)} · ${label}</span>
+  </div>`
+}
+
+/* -------------------------------- profiel -------------------------------- */
+
+/* ------------------------------ plattegrond ------------------------------ */
+
+function plattegrondView() {
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const routes = (state.data.routes || []).slice().sort((a, b) => a.minutes - b.minutes)
+  return `
+    <div class="section-title"><b>Plattegrond 2026</b> · oefenstand</div>
+    <div class="card" style="margin-top:8px">
+      <a class="map-figure" href="https://lowlands.nl/media/images/LL26_Plattegrond.original.jpg" target="_blank" rel="noopener noreferrer">
+        <img class="map-img" src="/plattegrond-2026.jpg" alt="Plattegrond van Lowlands 2026 met de podia, campings en voorzieningen" loading="lazy" />
+      </a>
+      <p class="hint" style="margin:8px 0 0">De officiële plattegrond van Lowlands 2026, overgenomen van <a href="https://lowlands.nl/plattegrond/" target="_blank" rel="noopener noreferrer">lowlands.nl/plattegrond</a> (geraadpleegd 6 november 2026). Tik op de kaart voor het volledige formaat. <b>Voor 2027 is er nog geen plattegrond</b> — de indeling hier geldt voor 2026 en kan volgend jaar anders zijn.</p>
+    </div>
+
+    <div class="section-title"><b>${stages.length}</b> podia · 2026 als referentie</div>
+    <div class="card">
+      <div class="stage-list">
+        ${stages.map((s) => `<span class="tag stage">${esc(s.name)}</span>`).join('')}
+      </div>
+    </div>
+
+    <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Zet hier hoe ver je tussen twee podia loopt, in meter. De app rekent met een gemiddelde wandelsnelheid van 3 km/u — ongeveer 50 meter per minuut — en waarschuwt in Ons programma als een overstap te krap is. Zonder ingevulde afstand zegt hij eerlijk dat de looptijd onbekend is.</p>
+      <div class="route-form">
+        <select class="field" id="route-from">
+          <option value="">Van…</option>
+          ${stages.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}
+        </select>
+        <select class="field" id="route-to">
+          <option value="">Naar…</option>
+          ${stages.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}
+        </select>
+        <input class="field" id="route-meters" type="number" min="10" max="3000" step="10" inputmode="numeric" placeholder="afstand in meter" />
+        <button class="btn" data-act="route-save">Bewaren</button>
+      </div>
+      <p class="hint" id="route-walk" style="margin:8px 0 0">Vul de afstand in meter in; de app rekent met 3 km/u, dus ongeveer 50 meter per minuut.</p>
+      ${
+        routes.length
+          ? `<ul class="list-plain route-list">${routes
+              .map(
+                (r) =>
+                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b></li>`,
+              )
+              .join('')}</ul>`
+          : '<p class="hint">Nog geen afstanden ingevuld.</p>'
+      }
+    </div>
+  `
+}
+
+function instellingenView() {
+  const changes = state.data.changes || []
+  const unread = changes.filter((c) => c.isNew)
+  const partner = partnerName()
+
+  return `
+    ${switchPromptView()}
+    <div class="card" style="margin-top:12px">
+      <b>${esc(state.data.me.name)}</b>
+      <p class="hint">${partner ? 'Samen met ' + esc(partner) + ' in dezelfde omgeving.' : 'Deel de huiscode met Guusje zodra die inlogt.'}</p>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="rename">Naam wijzigen</button>
+      </div>
+    </div>
+
+    <div class="section-title"><b>Back-up</b> · export</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Download al jullie beoordelingen, notities, keuzes, looptijden en het volledige schema als één JSON-bestand. Bewaar het veilig — dit is de terugvaloptie.</p>
+      <a class="btn ghost" href="/api/export" download="lowlands-planner-backup.json">Download back-up</a>
+    </div>
+
+    <div class="section-title"><b>Meldingen</b> · tips en volgende optreden</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Krijg een melding als Guusje je tipt, en als je volgende gekozen optreden binnen 30 minuten begint. Tik je op de melding, dan opent de app bij die artiest. De app moet daarvoor open staan of op de achtergrond draaien; zonder toestemming zie je alleen de waarschuwing in de app zelf.</p>
+      <button class="btn ghost" data-act="notify">Meldingen aanzetten</button>
+    </div>
+
+    <div class="section-title"><b>Wijzigingen</b> in de programmering ${unread.length ? `· ${unread.length} nieuw` : ''}</div>
+    ${
+      changes.length
+        ? `<div class="card">
+            ${unread.length ? `<button class="btn pink" data-act="seen" style="width:100%;margin-bottom:10px">Markeer ${unread.length} als gelezen</button>` : ''}
+            <ul class="list-plain">
+              ${changes
+                .slice(0, 25)
+                .map(
+                  (c) =>
+                    `<li><span class="who-badge" style="background:${c.isNew ? 'rgba(255,61,139,.25)' : 'rgba(255,255,255,.08)'}">${
+                      c.isNew ? 'nieuw' : 'gelezen'
+                    }</span><span>${esc(c.detail)}<br /><span class="hint">${esc(shortDate(c.created_at))}</span></span></li>`,
+                )
+                .join('')}
+            </ul>
+          </div>`
+        : `<div class="empty">Nog geen wijzigingen. Zodra de organisatie iets verzet of afzegt en jullie importeren de nieuwe programmering, verschijnt hier een waarschuwing.</div>`
+    }
+
+    <div class="section-title"><b>Editie</b> · ${esc(state.data.festival.name)}</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Oefenen op 2026 of de echte planning van 2027. Beoordelingen blijven per act bewaard.</p>
+      <div class="badge-row">
+        ${((state.data.edition && state.data.edition.options) || [])
+          .map(
+            (o) =>
+              `<button class="chip ${state.data.edition.active === o.id ? 'active' : ''}" data-act="switch-edition" data-edition="${esc(
+                o.id,
+              )}">${esc(o.name)} <span class="sub">${o.acts}</span></button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div class="section-title"><b>Programma bijwerken</b> · import</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Plak de nieuwe programmering als CSV of JSON. De app vergelijkt met wat er al in staat en waarschuwt bij verschillen. Een bestaande act herkent hij aan de naam.</p>
+      <span class="label">Soort import</span>
+      <div class="badge-row" style="margin-bottom:8px">
+        <button class="chip ${state.importMode === 'merge' ? 'active' : ''}" data-act="import-mode" data-mode="merge">Aanvullen</button>
+        <button class="chip ${state.importMode === 'replace' ? 'active' : ''}" data-act="import-mode" data-mode="replace">Vervangen</button>
+      </div>
+      <p class="hint" style="margin-top:0">Aanvullen laat alles staan wat niet in de import staat — gebruik dit bij de eerste namen en losse wijzigingen. Vervangen is het volledige schema: wat ontbreekt wordt afgelast.</p>
+      <span class="label">Importeer in</span>
+      <div class="badge-row" style="margin-bottom:8px">
+        ${((state.data.edition && state.data.edition.options) || [])
+          .map(
+            (o) =>
+              `<button class="chip ${state.importEdition === o.id ? 'active' : ''}" data-act="import-edition" data-edition="${esc(
+                o.id,
+              )}">${esc(o.name)}</button>`,
+          )
+          .join('')}
+      </div>
+      <textarea class="field" id="program-input" placeholder="naam,dag,start,eind,podium,status&#10;Voorbeeld Act,1,21:00,22:00,Alpha,bevestigd"></textarea>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="preview">Controleer</button>
+        <button class="btn" data-act="apply" ${state.busy ? 'disabled' : ''}>Toepassen</button>
+      </div>
+      <p class="hint">Dag: 1 = ${esc((DAYS[0] || {}).label || 'vr')}, 2 = ${esc((DAYS[1] || {}).label || 'za')}, 3 = ${esc(
+        (DAYS[2] || {}).label || 'zo',
+      )}. Status: bevestigd, gerucht of speculatie. Alleen jij en Guusje kunnen dit doen. Een bevestigde act in 2027 zet de vraag klaar of 2026 afgesloten kan worden.</p>
+      ${state.preview ? previewView(state.preview) : ''}
+    </div>
+
+    <div class="section-title"><b>Op je telefoon</b></div>
+    <div class="card">
+      <p class="hint" style="margin-top:0"><b>iPhone:</b> open de site in Safari → deelknop → “Zet op beginscherm”.<br /><b>Android:</b> Chrome → menu ⋮ → “App installeren”. Daarna opent de planner als een app en werkt de planning ook bij slecht bereik.</p>
+    </div>
+
+    <form method="post" action="/auth/freebuff/signout" style="margin:18px 0 6px">
+      <button class="btn ghost" type="submit" style="width:100%">Uitloggen</button>
+    </form>
+    <p class="hint" style="text-align:center">${esc(state.data.festival.name)} · ${esc(dateRange(state.data.festival))} · ${esc(
+      state.data.festival.location,
+    )}</p>
+  `
+}
+
+function previewView(preview) {
+  const { counts, preview: p, errors } = preview
+  const nothing = !counts.added && !counts.changed && !counts.removed
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+    ${
+      nothing
+        ? `<p class="hint" style="margin:0">Geen verschillen met de huidige programmering.</p>`
+        : `<p class="hint" style="margin:0 0 6px"><b>${counts.added}</b> nieuw · <b>${counts.changed}</b> gewijzigd · <b>${counts.removed}</b> verwijderd</p>
+           <ul class="list-plain">
+             ${p.added.map((a) => `<li><span class="who-badge">nieuw</span><span>${esc(a.name)}</span></li>`).join('')}
+             ${p.changed.map((c) => `<li><span class="who-badge">wijziging</span><span>${esc(c.detail)}</span></li>`).join('')}
+             ${p.removed.map((r) => `<li><span class="who-badge">weg</span><span>${esc(r.name)}</span></li>`).join('')}
+           </ul>`
+    }
+    ${
+      errors && errors.length
+        ? `<p class="hint" style="color:#fca5a5">${errors.length} regel(s) overgeslagen: ${esc(errors.slice(0, 3).map((e) => e.message).join('; '))}</p>`
+        : ''
+    }
+  </div>`
+}
+
+/* --------------------------------- sheet --------------------------------- */
+
+function sheetView(actId) {
+  const act = (state.data.acts || []).find((a) => a.id === actId)
+  if (!act) return ''
+  const mine = myScore(act.id)
+  const theirs = partnerScore(act.id)
+  const partner = partnerName()
+  const choice = choiceOf(act.id)
+  const draft = state.noteDraft && state.noteDraft.actId === act.id ? state.noteDraft.text : myNote(act.id)
+  const changedAt = ratingUpdatedAt(state.data.me.id, act.id)
+
+  return `<div class="sheet-backdrop" data-act="close-sheet">
+    <div class="sheet" data-stop="1">
+      <div class="sheet-head">
+        <div>
+          <h2>${esc(act.name)}</h2>
+          <div class="badge-row">
+            ${statusTag(act)}
+            ${act.stage_id ? `<span class="tag stage">${esc(stageName(act.stage_id))}</span>` : ''}
+            ${act.day ? `<span class="tag daytag" style="--day:${dayColor(act.day)}">${esc(DAYS[act.day - 1].long)}</span>` : ''}
+            ${act.start_min != null ? `<span class="tag stage">${fmt(act.start_min)}–${fmt(act.end_min)}</span>` : ''}
+          </div>
+        </div>
+        <button class="close" data-act="close-sheet">✕</button>
+      </div>
+      ${act.genre || act.country ? `<p class="hint">${esc([act.genre, act.country].filter(Boolean).join(' · '))}</p>` : ''}
+      ${act.cancelled ? `<p class="hint" style="color:#fca5a5">Deze act is afgelast of uit het schema gehaald.</p>` : ''}
+
+      ${artistLinksView(act)}
+
+      <span class="label">Soort optreden</span>
+      <div class="choice-row">
+        ${ACT_KINDS.map(
+          ([value, label]) =>
+            `<button class="chip ${normalizeKind(act.kind) === value ? 'active' : ''}" data-act="act-kind" data-id="${esc(act.id)}" data-kind="${value}">${esc(label)}</button>`,
+        ).join('')}
+      </div>
+      <p class="hint">Geldt voor jullie beiden.${
+        normalizeKind(act.kind) === 'onbekend' ? ' Het soort is nog niet bepaald — kies hierboven wat het is.' : ''
+      }${act.genre ? ` Muzieksoort: ${esc(act.genre)}.` : ''}</p>
+
+      <span class="label">Jouw beoordeling</span>
+      <div class="rate-row">
+        ${LEVELS.map(
+          (l) => `<button class="rate-btn ${mine === l.score ? 'active' : ''}" data-act="rate" data-id="${esc(act.id)}" data-score="${l.score}" style="${
+            mine === l.score ? `background:${l.color}` : ''
+          }"><span class="bar" style="background:${l.color}"></span>${esc(l.label)}</button>`,
+        ).join('')}
+      </div>
+      <div class="rate-reset">
+        <button class="chip ${mine === 0 ? 'active' : ''}" data-act="rate" data-id="${esc(act.id)}" data-score="0">Nog niet</button>
+        <span class="hint">${changedAt ? `Laatst gewijzigd ${esc(shortDate(changedAt))}` : 'Nog niet beoordeeld'}</span>
+      </div>
+
+      <span class="label">Jouw notitie</span>
+      <textarea class="field notitie" id="note-input" maxlength="280" placeholder="Bijv. vorige keer sterk live, of juist te druk">${esc(draft)}</textarea>
+      <button class="btn ghost" style="margin-top:8px;width:100%" data-act="note-save" data-id="${esc(act.id)}">Notitie bewaren</button>
+
+      ${partner ? comparisonView(act, mine, theirs, partner) : ''}
+
+      <span class="label">Met wie ga je?</span>
+      <div class="choice-row">
+        ${[
+          ['samen', 'Samen'],
+          ['eric', 'Eric alleen'],
+          ['guusje', 'Guusje alleen'],
+          ['apart', 'Apart / nog te bepalen'],
+          ['overslaan', 'Overslaan'],
+        ]
+          .map(
+            ([value, label]) =>
+              `<button class="chip ${choice === value ? 'active' : ''}" data-act="choice" data-id="${esc(act.id)}" data-status="${value}">${esc(label)}</button>`,
+          )
+          .join('')}
+      </div>
+      ${choice ? `<button class="chip" style="margin-top:8px" data-act="choice" data-id="${esc(act.id)}" data-status="">Keuze wissen</button>` : ''}
+      <p class="hint">Deze keuze geldt voor jullie beiden: allebei zien hem meteen in het blokkenschema en in Ons programma.</p>
+
+      ${partner ? tipView(act) : ''}
+    </div>
+  </div>`
+}
+
+// Beoordelingen naast elkaar, met notitie en moment van wijzigen.
+function comparisonView(act, mine, theirs, partner) {
+  const both = mine && theirs
+  const verdict = !both ? 'Nog niet compleet' : mine === theirs ? 'Jullie zitten op één lijn' : 'Verschil van mening'
+  return `
+    <div class="cmp">
+      <div class="cmp-col">
+        <span class="tag">${esc(state.data.me.name)}</span>
+        <b style="color:${levelColor(mine)}">${esc(levelLabel(mine))}</b>
+        <p class="hint">${myNote(act.id) ? esc(myNote(act.id)) : 'Geen notitie'}</p>
+        <span class="hint">${ratingUpdatedAt(state.data.me.id, act.id) ? esc(shortDate(ratingUpdatedAt(state.data.me.id, act.id))) : ''}</span>
+      </div>
+      <div class="cmp-col">
+        <span class="tag">${esc(partner)}</span>
+        <b style="color:${levelColor(theirs)}">${esc(levelLabel(theirs))}</b>
+        <p class="hint">${partnerNote(act.id) ? esc(partnerNote(act.id)) : 'Geen notitie'}</p>
+        <span class="hint">${partnerId() && ratingUpdatedAt(partnerId(), act.id) ? esc(shortDate(ratingUpdatedAt(partnerId(), act.id))) : ''}</span>
+      </div>
+    </div>
+    <p class="cmp-verdict ${both ? (mine === theirs ? 'ok' : 'diff') : ''}">${verdict}</p>`
+}
+
+// Artiestinformatie komt uit /artist-info.json (zie scripts/build-artist-info.mjs):
+// een beschrijving uit Wikipedia, één YouTube-video en één Spotify-nummer. Die twee
+// spelen binnen het scherm zelf; de knoppen eronder openen de externe pagina's.
+async function fetchArtistInfo() {
+  if (state.artistInfo || state.artistInfoLoading) return
+  state.artistInfoLoading = true
+  try {
+    const res = await fetch('/artist-info.json', { headers: { accept: 'application/json' } })
+    if (res.ok) {
+      const data = await res.json()
+      state.artistInfo = data && data.acts ? data.acts : {}
+      if (state.sheetActId) render()
+    }
+  } catch {}
+  state.artistInfoLoading = false
+}
+
+function artistInfo(actId) {
+  return (state.artistInfo && state.artistInfo[actId]) || null
+}
+
+function artistLinksView(act) {
+  const info = artistInfo(act.id)
+  const yt = info && info.youtube
+  const sp = info && info.spotify
+  const search = encodeURIComponent(act.name)
+  const ytHref = yt
+    ? `https://www.youtube.com/watch?v=${encodeURIComponent(yt.id)}`
+    : `https://www.youtube.com/results?search_query=${encodeURIComponent(act.name + ' live')}`
+  const spHref = sp ? `https://open.spotify.com/track/${encodeURIComponent(sp.id)}` : `https://open.spotify.com/search/${search}`
+  const extraHref = info && info.bioUrl ? info.bioUrl : `https://www.google.com/search?q=${encodeURIComponent(act.name + ' Lowlands')}`
+
+  return `<div class="artist-block">
+    <span class="label" style="margin-top:0">Over deze artiest</span>
+    ${
+      info && info.bio
+        ? `<p class="bio">${esc(info.bio)}</p>`
+        : `<p class="hint">${
+            state.artistInfo ? 'Geen beschrijving gevonden in de bronnen voor deze artiest.' : 'Informatie wordt geladen…'
+          }</p>`
+    }
+    ${info && info.bioSource ? `<p class="hint">Bron: ${esc(info.bioSource)}${info.topTrack ? ` · bekendste nummer: ${esc(info.topTrack.title)}` : ''}</p>` : ''}
+
+    ${yt ? `<span class="label">Kijk</span>
+      <div class="embed"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(yt.id)}" title="${esc(yt.title)} — ${esc(act.name)}" loading="lazy" allow="accelerometer; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+      <p class="hint">YouTube · ${esc(yt.title)}${yt.channel ? ` — ${esc(yt.channel)}` : ''}</p>` : ''}
+
+    ${sp ? `<span class="label">Luister</span>
+      <div class="embed spotify"><iframe src="https://open.spotify.com/embed/track/${encodeURIComponent(sp.id)}?utm_source=generator&theme=0" title="${esc(sp.name)} — ${esc(act.name)}" loading="lazy" allow="encrypted-media; clipboard-write; fullscreen; picture-in-picture"></iframe></div>
+      <p class="hint">Spotify · ${esc(sp.name)}${sp.subtitle ? ` — ${esc(sp.subtitle)}` : ''}</p>` : ''}
+
+    <div class="link-row">
+      <a class="btn ghost link-spotify" href="${spHref}" target="_blank" rel="noopener noreferrer">Spotify</a>
+      <a class="btn ghost link-youtube" href="${ytHref}" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a class="btn ghost link-wiki" href="${extraHref}" target="_blank" rel="noopener noreferrer">${info && info.bioUrl ? 'Wikipedia' : 'Meer info'}</a>
+    </div>
+    <p class="hint">De video en het nummer spelen hierboven in de app; de knoppen openen de artiest bij Spotify, YouTube of de bron.</p>
+  </div>`
+}
+
+/* -------------------------------- auth/join ------------------------------ */
+
+function authView() {
+  return `<div class="auth">
+    <div>
+      <h1>Lowlands<br />Planner</h1>
+      <p>Gedeelde planning voor Eric en Guusje: oefenen met 2026, de gezamenlijke dag voor 2027 en een waarschuwing zodra de organisatie iets wijzigt.</p>
+    </div>
+    <a class="btn" href="/auth/freebuff/signin?returnTo=/" style="width:100%">Inloggen met Freebuff</a>
+    <p class="hint">Je logt in met je eigen Freebuff-account, zodat jullie elkaars keuzes zien maar niemand anders kan meedoen.</p>
+  </div>`
+}
+
+function joinView() {
+  const suggested = ['Eric', 'Guusje']
+  return `<div class="auth">
+    <div>
+      <h1>Welkom</h1>
+      <p>Nog één stap: voer de huiscode in en kies je naam. Daarna zie je de planning van jullie beiden.</p>
+    </div>
+    <div>
+      <span class="label">Huiscode</span>
+      <input class="field" id="join-code" autocapitalize="none" autocomplete="off" placeholder="huiscode" />
+      <span class="label">Jouw naam</span>
+      <input class="field" id="join-name" placeholder="bijv. Eric" />
+      <div class="badge-row">
+        ${suggested.map((n) => `<button class="chip" data-act="pick-name" data-name="${n}">${n}</button>`).join('')}
+      </div>
+    </div>
+    <button class="btn" data-act="join" style="width:100%">Deelnemen</button>
+    <p class="hint" id="join-error"></p>
+  </div>`
+}
+
+/* ------------------------------- helpers --------------------------------- */
+
+function findAct(actId) {
+  return (state.data.acts || []).find((a) => a.id === actId) || null
+}
+
+function kindLabel(kind) {
+  const value = normalizeKind(kind)
+  const row = ACT_KINDS.find(([v]) => v === value)
+  return row ? row[1] : 'Soort onbekend'
+}
+
+function tipsForAct(actId) {
+  return (state.data.tips || [])
+    .filter((t) => t.act_id === actId)
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 4)
+}
+
+function partnerTippedMe(actId) {
+  const me = state.data.me.id
+  return (state.data.tips || []).some((t) => t.act_id === actId && t.to_user === me)
+}
+
+function unreadTips() {
+  const me = state.data.me.id
+  return (state.data.tips || [])
+    .filter((t) => t.to_user === me && t.from_user !== me && !t.read_at)
+    .sort((a, b) => b.id - a.id)
+}
+
+function tipItem(t) {
+  const mine = t.from_user === state.data.me.id
+  return `<div class="tip-item ${!mine && !t.read_at ? 'unread' : ''}">
+    <b>${esc(mine ? 'Jij' : userById(t.from_user))}</b> <span class="hint">${esc(shortDate(t.created_at))}</span>
+    <p>${esc(t.message)}</p>
+  </div>`
+}
+
+// Een tip sturen over deze act: kort bericht, meteen zichtbaar bij Guusje.
+function tipView(act) {
+  const partner = partnerName()
+  const items = tipsForAct(act.id)
+  const draft = state.tipDraft && state.tipDraft.actId === act.id ? state.tipDraft.text : ''
+  return `<span class="label">Tip ${esc(partner)}</span>
+    ${items.length ? `<div class="tip-box">${items.map(tipItem).join('')}</div>` : ''}
+    <textarea class="field notitie" id="tip-input" maxlength="200" placeholder="Bijv. vorig jaar geweldig live — ga mee">${esc(draft)}</textarea>
+    <button class="btn pink" style="margin-top:8px;width:100%" data-act="tip-send" data-id="${esc(act.id)}">Stuur tip naar ${esc(partner)}</button>`
+}
+
+function scheduled() {
+  return (state.data.acts || []).filter((a) => a.day != null && !a.cancelled)
+}
+
+function stageName(id) {
+  const stage = (state.data.stages || []).find((s) => s.id === id)
+  return stage ? stage.name : id || ''
+}
+
+function ratingOf(userId, actId) {
+  const row = (state.data.ratings || []).find((r) => r.user_id === userId && r.act_id === actId)
+  return row ? Number(row.score) : 0
+}
+
+function myScore(actId) {
+  return ratingOf(state.data.me.id, actId)
+}
+
+function partnerId() {
+  const other = (state.data.users || []).find((u) => u.id !== state.data.me.id)
+  return other ? other.id : null
+}
+
+function partnerName() {
+  const id = partnerId()
+  if (!id) return ''
+  const user = state.data.users.find((u) => u.id === id)
+  return user ? user.name : ''
+}
+
+function partnerScore(actId) {
+  const id = partnerId()
+  return id ? ratingOf(id, actId) : 0
+}
+
+// Een act verdwijnt uit het schema als jij hem op "Overslaan" hebt gezet, of als
+// jullie samen de keuze "Overslaan" hebben gemaakt. Beoordelingen zijn persoonlijk,
+// dus wat Guusje overslaat maar jij wilt zien blijft gewoon staan.
+function isSkipped(actId) {
+  return myScore(actId) === 1 || choiceOf(actId) === 'overslaan'
+}
+
+function choiceOf(actId) {
+  const row = (state.data.choices || []).find((c) => c.act_id === actId)
+  return row ? row.status : ''
+}
+
+function choiceLabel(status) {
+  return (
+    {
+      samen: 'Samen',
+      eric: 'Eric alleen',
+      guusje: 'Guusje alleen',
+      apart: 'Apart',
+      overslaan: 'Overslaan',
+    }[status] || ''
+  )
+}
+
+function setChoiceLocal(actId, status) {
+  state.data.choices = (state.data.choices || []).filter((c) => c.act_id !== actId)
+  if (status) {
+    state.data.choices.push({ act_id: actId, status, updated_by: state.data.me.id, updated_at: new Date().toISOString() })
+  }
+}
+
+function noteOf(userId, actId) {
+  const row = (state.data.notes || []).find((n) => n.user_id === userId && n.act_id === actId)
+  return row ? row.note || '' : ''
+}
+
+function myNote(actId) {
+  return noteOf(state.data.me.id, actId)
+}
+
+function partnerNote(actId) {
+  const id = partnerId()
+  return id ? noteOf(id, actId) : ''
+}
+
+function ratingUpdatedAt(userId, actId) {
+  const row = (state.data.ratings || []).find((r) => r.user_id === userId && r.act_id === actId)
+  return row ? row.updated_at : ''
+}
+
+// Gemiddelde wandelsnelheid op het terrein: 3 km/u, dus 50 meter per minuut.
+const WALK_KMH = 3
+const WALK_METERS_PER_MINUTE = (WALK_KMH * 1000) / 60
+
+function walkMinutes(meters) {
+  return Math.max(1, Math.round(meters / WALK_METERS_PER_MINUTE))
+}
+
+// Rijen van vóór de afstand-invoer hebben alleen minuten; die rekenen we om.
+function routeMeters(route) {
+  return route.meters == null ? Math.round(Number(route.minutes) * WALK_METERS_PER_MINUTE) : Number(route.meters)
+}
+
+function routeMinutes(from, to) {
+  const id = [from, to].sort().join('|')
+  const row = (state.data.routes || []).find((r) => r.id === id)
+  return row ? Number(row.minutes) : null
+}
+
+function userById(id) {
+  const user = (state.data.users || []).find((u) => u.id === id)
+  return user ? user.name : 'Guusje'
+}
+
+function unreadNewsAlerts() {
+  const me = state.data.me.id
+  return (state.data.newsAlerts || []).filter((a) => a.isNew && a.user_id !== me)
+}
+
+function byNewsDate(a, b) {
+  const da = String(a.published_at || a.created_at || '')
+  const db = String(b.published_at || b.created_at || '')
+  if (da !== db) return da < db ? 1 : -1
+  return String(a.created_at || '') < String(b.created_at || '') ? 1 : -1
+}
+
+function newsDate(value) {
+  const text = String(value || '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return ''
+  return new Date(text + 'T12:00:00Z').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+function todayISO() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function findClashes(acts) {
+  const out = []
+  const byDay = {}
+  for (const act of acts) (byDay[act.day] ||= []).push(act)
+  for (const day of Object.values(byDay)) {
+    const sorted = day.slice().sort((a, b) => a.start_min - b.start_min)
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        const a = sorted[i]
+        const b = sorted[j]
+        if (a.start_min == null || b.start_min == null) continue
+        if (b.start_min >= (a.end_min ?? a.start_min + 45)) break
+        out.push({ a, b })
+      }
+    }
+  }
+  return out
+}
+
+function isRecentlyChanged(actId) {
+  return (state.data.changes || []).some((c) => c.act_id === actId && c.isNew)
+}
+
+function initials(name) {
+  if (!name) return '?'
+  return name.trim().slice(0, 2)
+}
+
+function fmt(min) {
+  if (min == null) return '—'
+  const m = Number(min)
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+}
+
+function shortDate(iso) {
+  try {
+    return new Date(iso).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+function timeAgo(date) {
+  const diff = Math.round((Date.now() - date.getTime()) / 1000)
+  if (diff < 45) return 'live'
+  if (diff < 3600) return `${Math.round(diff / 60)} min`
+  return `${Math.round(diff / 3600)} uur`
+}
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// Systeemmelding via de service worker, zodat het ook werkt als de app op de
+// achtergrond staat of op het beginscherm is geïnstalleerd. Zonder toestemming
+// blijft het bij de melding in de app zelf.
+async function systemNotification(title, body, actId) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
+  const options = { body, icon: '/icon-192.png', badge: '/icon-192.png', tag: actId ? 'act-' + actId : undefined, data: { actId: actId || null } }
+  try {
+    const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null
+    if (registration && typeof registration.showNotification === 'function') {
+      await registration.showNotification(title, options)
+      return true
+    }
+    new Notification(title, options)
+    return true
+  } catch {
+    return false
+  }
+}
+
+let toastTimer
+function toast(message) {
+  const el = document.getElementById('toast')
+  el.textContent = message
+  el.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200)
+}
+
+function bindFocus() {
+  const search = document.getElementById('search')
+  if (search && state.query && document.activeElement !== search) {
+    search.focus()
+    search.setSelectionRange(search.value.length, search.value.length)
+  }
+}
+
+/* -------------------------------- actions -------------------------------- */
+
+document.addEventListener('click', async (event) => {
+  const stop = event.target.closest('[data-stop]')
+  const target = event.target.closest('[data-act]')
+  if (!target) return
+
+  const act = target.dataset.act
+
+  if (act === 'close-sheet' && stop && !target.classList.contains('close')) return
+  if (['rate', 'join', 'preview', 'apply', 'seen', 'rename', 'pick-name'].includes(act)) event.preventDefault()
+
+  if (act === 'tab') {
+    state.tab = target.dataset.tab
+    state.sheetActId = null
+    state.noteDraft = null
+    state.scrollToNow = state.tab === 'schema' && Boolean(nowInfo())
+    render()
+    window.scrollTo({ top: 0 })
+    return
+  }
+
+  if (act === 'day') {
+    state.day = Number(target.dataset.day)
+    state.query = ''
+    state.scrollToNow = state.tab === 'schema' && Boolean(nowInfo())
+    render()
+    return
+  }
+
+  if (act === 'clear-search') {
+    state.query = ''
+    render()
+    return
+  }
+
+  if (act === 'art-filter') {
+    state.artFilter = target.dataset.filter
+    render()
+    return
+  }
+
+  if (act === 'unrated-who') {
+    state.unratedWho = target.dataset.who === 'partner' || target.dataset.who === 'beiden' ? target.dataset.who : 'mij'
+    render()
+    return
+  }
+
+  if (act === 'act-kind') {
+    const actId = target.dataset.id
+    const kind = target.dataset.kind
+    const row = findAct(actId)
+    if (row) row.kind = kind
+    render()
+    const res = await post('/api/act-kind', { actId, kind })
+    if (!res || res.error) {
+      toast(res && res.error ? res.error : 'Niet opgeslagen')
+      await fetchState(true)
+    }
+    return
+  }
+
+  if (act === 'schema-filter') {
+    state.schemaFilter = target.dataset.filter
+    render()
+    return
+  }
+
+  if (act === 'print-schema') {
+    state.printMenu = false
+    printSchema(target.dataset.scope || 'filter')
+    return
+  }
+
+  if (act === 'print-menu') {
+    state.printMenu = !state.printMenu
+    render()
+    return
+  }
+
+  if (act === 'kind-filter') {
+    state.kindFilter = target.dataset.kind || 'alles'
+    render()
+    return
+  }
+
+  if (act === 'toggle-skipped') {
+    state.hideSkipped = !state.hideSkipped
+    render()
+    return
+  }
+
+  if (act === 'follow') {
+    state.follow = !state.follow
+    localStorage.setItem('ll27:follow', state.follow ? '1' : '0')
+    if (state.follow) state.scrollToNow = true
+    render()
+    toast(state.follow ? 'Schema volgt de klok' : 'Volgen gepauzeerd')
+    return
+  }
+
+  if (act === 'now') {
+    state.follow = true
+    localStorage.setItem('ll27:follow', '1')
+    state.scrollToNow = true
+    render()
+    toast('Terug naar nu')
+    return
+  }
+
+  if (act === 'choice') {
+    const actId = target.dataset.id
+    const status = target.dataset.status || ''
+    setChoiceLocal(actId, status)
+    render()
+    const res = await post('/api/choice', { actId, status })
+    if (!res || res.error) {
+      toast('Niet opgeslagen — probeer opnieuw')
+      await fetchState(true)
+    }
+    return
+  }
+
+  if (act === 'note-save') {
+    const actId = target.dataset.id
+    const input = document.getElementById('note-input')
+    const text = state.noteDraft && state.noteDraft.actId === actId ? state.noteDraft.text : input ? input.value : ''
+    const res = await post('/api/note', { actId, note: text })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Notitie niet opgeslagen')
+    state.noteDraft = null
+    await fetchState(true)
+    toast(text.trim() ? 'Notitie bewaard' : 'Notitie gewist')
+    return
+  }
+
+  if (act === 'route-save') {
+    const from = (document.getElementById('route-from') || {}).value || ''
+    const to = (document.getElementById('route-to') || {}).value || ''
+    const meters = Number((document.getElementById('route-meters') || {}).value || 0)
+    if (!from || !to || from === to) return toast('Kies twee verschillende podia')
+    if (!meters) return toast('Vul de afstand in meter in')
+    if (meters < 10 || meters > 3000) return toast('Afstand moet tussen 10 en 3000 meter zijn')
+    const res = await post('/api/route', { from, to, meters })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
+    await fetchState(true)
+    toast(`Afstand bewaard · ${walkMinutes(meters)} min lopen`)
+    return
+  }
+
+  if (act === 'tip-send') {
+    const actId = target.dataset.id
+    const input = document.getElementById('tip-input')
+    const text = state.tipDraft && state.tipDraft.actId === actId ? state.tipDraft.text : input ? input.value : ''
+    if (!text.trim()) return toast('Schrijf eerst een tip')
+    const res = await post('/api/tip', { actId, message: text })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Tip niet verstuurd')
+    state.tipDraft = null
+    await fetchState(true)
+    toast(`Tip naar ${partnerName()} verstuurd`)
+    return
+  }
+
+  if (act === 'tips-seen') {
+    await post('/api/tip/read', {})
+    await fetchState(true)
+    toast('Gezien')
+    return
+  }
+
+  if (act === 'notify') {
+    if (!('Notification' in window)) return toast('Deze browser kan geen meldingen tonen')
+    const permission = await Notification.requestPermission()
+    toast(permission === 'granted' ? 'Meldingen staan aan' : 'Meldingen niet toegestaan')
+    render()
+    return
+  }
+
+  if (act === 'news-filter') {
+    state.newsFilter = target.dataset.filter
+    render()
+    return
+  }
+
+  if (act === 'news-form') {
+    state.newsForm = !state.newsForm
+    render()
+    return
+  }
+
+  if (act === 'news-kind') {
+    state.newsKind = target.dataset.kind
+    for (const chip of document.querySelectorAll('[data-act="news-kind"]')) {
+      chip.classList.toggle('active', chip.dataset.kind === state.newsKind)
+    }
+    return
+  }
+
+  if (act === 'news-add') {
+    const draft = state.newsDraft
+    if (!draft.title.trim()) return toast('Vul een titel in')
+    state.busy = true
+    const res = await post('/api/news', {
+      title: draft.title,
+      summary: draft.summary,
+      kind: state.newsKind,
+      publishedAt: draft.date,
+      sourceUrl: draft.source,
+      important: draft.alert,
+    })
+    state.busy = false
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Opslaan mislukt')
+    state.newsForm = false
+    state.newsDraft = { title: '', summary: '', date: todayISO(), source: '', alert: false }
+    await fetchState(true)
+    toast(draft.alert ? 'Opgeslagen en Guusje gewaarschuwd' : 'Nieuwsbericht opgeslagen')
+    return
+  }
+
+  if (act === 'news-flag') {
+    const id = target.dataset.id
+    const important = target.dataset.important !== '1'
+    const res = await post('/api/news/important', { id, important })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
+    await fetchState(true)
+    toast(important ? 'Waarschuwing verstuurd' : 'Waarschuwing ingetrokken')
+    return
+  }
+
+  if (act === 'news-seen') {
+    const ids = (state.data.newsAlerts || []).filter((a) => a.isNew).map((a) => Number(a.id))
+    if (!ids.length) return
+    await post('/api/news/seen', { upTo: Math.max(...ids) })
+    await fetchState(true)
+    toast('Gezien')
+    return
+  }
+
+  if (act === 'open') {
+    const actId = target.dataset.id
+    state.sheetActId = actId
+    state.noteDraft = null
+    state.tipDraft = null
+    for (const tip of state.data.tips || []) {
+      if (tip.act_id === actId && tip.to_user === state.data.me.id && !tip.read_at) tip.read_at = new Date().toISOString()
+    }
+    render()
+    post('/api/tip/read', { actId })
+    return
+  }
+
+  if (act === 'close-sheet') {
+    state.sheetActId = null
+    render()
+    return
+  }
+
+  if (act === 'rate') {
+    const actId = target.dataset.id
+    const score = Number(target.dataset.score)
+    await saveRating(actId, score)
+    return
+  }
+
+  if (act === 'pick-name') {
+    const input = document.getElementById('join-name')
+    if (input) input.value = target.dataset.name
+    return
+  }
+
+  if (act === 'join') {
+    const code = (document.getElementById('join-code') || {}).value || ''
+    const name = (document.getElementById('join-name') || {}).value || ''
+    await doJoin(code, name)
+    return
+  }
+
+  if (act === 'seen') {
+    const ids = (state.data.changes || []).filter((c) => c.isNew).map((c) => Number(c.id))
+    if (!ids.length) return
+    await post('/api/changes/seen', { upTo: Math.max(...ids) })
+    toast('Wijzigingen gemarkeerd als gelezen')
+    await fetchState(true)
+    return
+  }
+
+  if (act === 'rename') {
+    const name = prompt('Je naam', state.data.me.name)
+    if (!name) return
+    await post('/api/profile', { name })
+    await fetchState(true)
+    toast('Naam bijgewerkt')
+    return
+  }
+
+  if (act === 'import-mode') {
+    state.importMode = target.dataset.mode
+    state.preview = null
+    render()
+    return
+  }
+
+  if (act === 'import-edition') {
+    state.importEdition = target.dataset.edition
+    render()
+    return
+  }
+
+  if (act === 'switch-edition') {
+    const edition = target.dataset.edition
+    const option = editionOption(edition)
+    const now = state.data.festival.edition
+    const question =
+      now && now !== edition
+        ? `Doorgaan naar ${option ? option.name : edition}? De ${now}-planning blijft bewaard en je kunt altijd terug.`
+        : null
+    if (question && !confirm(question)) return
+    state.busy = true
+    const res = await post('/api/edition', { edition })
+    state.busy = false
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Wisselen mislukt')
+    state.importEdition = edition
+    state.preview = null
+    state.day = 1
+    await fetchState()
+    toast(`Nu in ${option ? option.name : edition}`)
+    return
+  }
+
+  if (act === 'dismiss-switch') {
+    const res = await post('/api/edition', { dismissSwitch: true })
+    if (!res || res.error) return toast('Niet opgeslagen — probeer opnieuw')
+    await fetchState(true)
+    toast('Vraag komt terug zodra er meer namen zijn')
+    return
+  }
+
+  if (act === 'preview') {
+    const text = (document.getElementById('program-input') || {}).value || ''
+    if (!text.trim()) return toast('Plak eerst de programmering')
+    state.busy = true
+    const res = await post('/api/program/preview', {
+      text,
+      edition: state.importEdition || undefined,
+      mode: state.importMode,
+    })
+    state.busy = false
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Controle mislukt')
+    state.preview = res
+    render()
+    return
+  }
+
+  if (act === 'apply') {
+    const text = (document.getElementById('program-input') || {}).value || ''
+    if (!text.trim()) return toast('Plak eerst de programmering')
+    const res = await post('/api/program/apply', {
+      text,
+      edition: state.importEdition || undefined,
+      mode: state.importMode,
+    })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Toepassen mislukt')
+    state.preview = null
+    toast(`Bijgewerkt: ${res.counts.added} nieuw, ${res.counts.changed} gewijzigd, ${res.counts.removed} weg`)
+    await fetchState(true)
+    state.tab = 'instellingen'
+    render()
+    return
+  }
+})
+
+const NEWS_DRAFT_FIELDS = { 'news-title': 'title', 'news-summary': 'summary', 'news-date': 'date', 'news-source': 'source' }
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'route-meters') {
+    const hint = document.getElementById('route-walk')
+    const meters = Number(event.target.value)
+    if (hint) {
+      hint.textContent = meters > 0
+        ? `${meters} meter ≈ ${walkMinutes(meters)} min lopen bij ${WALK_KMH} km/u`
+        : `Vul de afstand in meter in; de app rekent met ${WALK_KMH} km/u, dus ongeveer 50 meter per minuut.`
+    }
+    return
+  }
+  const field = NEWS_DRAFT_FIELDS[event.target.id]
+  if (field) {
+    state.newsDraft[field] = event.target.value
+    return
+  }
+  if (event.target.id === 'note-input' && state.sheetActId) {
+    state.noteDraft = { actId: state.sheetActId, text: event.target.value }
+    return
+  }
+  if (event.target.id === 'tip-input' && state.sheetActId) {
+    state.tipDraft = { actId: state.sheetActId, text: event.target.value }
+    return
+  }
+  if (event.target.id === 'search') {
+    state.query = event.target.value
+    const main = document.querySelector('main')
+    const scroll = window.scrollY
+    render()
+    window.scrollTo({ top: scroll })
+  }
+})
+
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'news-alert') state.newsDraft.alert = Boolean(event.target.checked)
+  if (event.target.id === 'kind-filter') {
+    state.kindFilter = event.target.value
+    render()
+  }
+  if (event.target.id === 'art-day') {
+    state.artDay = event.target.value
+    render({ keepScroll: true })
+  }
+  if (event.target.id === 'art-stage') {
+    state.artStage = event.target.value
+    render({ keepScroll: true })
+  }
+})
+
+async function saveRating(actId, score) {
+  const userId = state.data.me.id
+  const existing = (state.data.ratings || []).find((r) => r.user_id === userId && r.act_id === actId)
+  if (score === 0) {
+    state.data.ratings = (state.data.ratings || []).filter((r) => !(r.user_id === userId && r.act_id === actId))
+  } else if (existing) {
+    existing.score = score
+  } else {
+    state.data.ratings.push({ user_id: userId, act_id: actId, score, note: null, updated_at: new Date().toISOString() })
+  }
+  render()
+
+  const res = await post('/api/rating', { actId, score })
+  if (!res || res.error) {
+    toast('Niet opgeslagen — probeer opnieuw')
+    await fetchState(true)
+    return
+  }
+  localStorage.setItem('ll27:state', JSON.stringify(state.data))
+  if (score >= 4) toast('Opgeslagen')
+}
+
+async function doJoin(code, name) {
+  const res = await post('/api/join', { code, name })
+  if (!res || res.error) {
+    const el = document.getElementById('join-error')
+    if (el) el.textContent = res && res.error ? res.error : 'Deelnemen mislukt'
+    return
+  }
+  await fetchState()
+  toast('Welkom bij de planner')
+}
+
+async function post(url, payload) {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return { error: data.error || 'Server error (' + res.status + ')' }
+    return data
+  } catch {
+    return { error: 'Geen verbinding' }
+  }
+}
