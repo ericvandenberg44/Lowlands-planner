@@ -1450,7 +1450,9 @@ function plattegrondView() {
           ? `<ul class="list-plain route-list">${routes
               .map(
                 (r) =>
-                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b></li>`,
+                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min${
+                    r.source === 'kaart' ? ' · kaart' : ''
+                  }</b></li>`,
               )
               .join('')}</ul>`
           : '<p class="hint">Nog geen afstanden ingevuld.</p>'

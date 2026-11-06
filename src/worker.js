@@ -127,6 +127,7 @@ function ensureSchema(env) {
       'ALTER TABLE changes ADD COLUMN edition TEXT',
       'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
+      'ALTER TABLE routes ADD COLUMN source TEXT',
     ]) {
       try {
         await env.DB.prepare(sql).run()
@@ -165,12 +166,18 @@ function ensureSchema(env) {
     const routeSeedVersion = await setting(env, 'seed_routes_version')
     if (routeSeedVersion !== SEED_ROUTES_VERSION) {
       const stamp = now()
-      const statements = SEED_ROUTES.map(([id, from, to, meters, minutes]) =>
+      const statements = SEED_ROUTES.flatMap(([id, from, to, meters, minutes]) => [
         env.DB.prepare(
-          `INSERT OR IGNORE INTO routes (id, from_stage, to_stage, minutes, meters, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source)
+           VALUES (?, ?, ?, ?, ?, ?, 'kaart')`,
         ).bind(id, from, to, minutes, meters, stamp),
-      )
+        // Rijen van vóór de kolom herkennen we aan hun waarde: alleen een rij die
+        // precies de berekende afstand heeft is van de kaart, de rest is zelf gemeten.
+        env.DB.prepare(`UPDATE routes SET source = 'kaart' WHERE id = ? AND source IS NULL AND meters = ?`).bind(
+          id,
+          meters,
+        ),
+      ])
       for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
       await setSetting(env, 'seed_routes_version', SEED_ROUTES_VERSION)
     }
@@ -499,8 +506,8 @@ async function setRoute(env, user, data) {
   const [a, b] = [from, to].sort()
   const id = `${a}|${b}`
   await env.DB.prepare(
-    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, updated_at = excluded.updated_at`,
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, 'zelf')
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = 'zelf', updated_at = excluded.updated_at`,
   )
     .bind(id, a, b, minutes, meters, now())
     .run()
@@ -516,7 +523,7 @@ async function checkRoutes(env, user) {
   const rows = await env.DB.prepare('SELECT * FROM routes').all()
   const map = new Map(SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters }]))
   const out = (rows.results || [])
-    .filter((r) => map.has(r.id) && r.meters != null)
+    .filter((r) => map.has(r.id) && r.meters != null && r.source !== 'kaart')
     .map((r) => {
       const m = map.get(r.id)
       const userMeters = Number(r.meters)

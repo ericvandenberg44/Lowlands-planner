@@ -5,7 +5,7 @@
 // Wat jullie zelf in de app invullen gaat altijd voor: de rijen worden alleen
 // toegevoegd als die overstap nog leeg is.
 
-export const SEED_ROUTES_VERSION = '2026.1'
+export const SEED_ROUTES_VERSION = '2026.2'
 
 // [id, van, naar, meters, minuten]
 export const SEED_ROUTES = [
