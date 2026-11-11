@@ -113,6 +113,7 @@ const state = {
   artDay: 'alles',
   artStage: 'alles',
   routeCheck: null,
+  scaleResult: null,
   schemaFilter: 'alles',
   scrollToNow: false,
   follow: true,
@@ -1389,7 +1390,8 @@ function walkIssues(acts) {
       const gap = next.start_min - (prev.end_min ?? prev.start_min + 45)
       if (gap < 0) continue
       const minutes = routeMinutes(prev.stage_id, next.stage_id)
-      if (minutes == null || gap < minutes) out.push({ prev, next, minutes, gap })
+      if (minutes == null || gap < minutes)
+        out.push({ prev, next, minutes, gap, source: routeSource(prev.stage_id, next.stage_id) })
     }
   }
   return out
@@ -1399,7 +1401,7 @@ function walkCard(w) {
   const label =
     w.minutes == null
       ? `afstand ${stageName(w.prev.stage_id)} → ${stageName(w.next.stage_id)} is nog niet ingesteld`
-      : `${w.gap} min overstap, maar ${w.minutes} min lopen`
+      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : 'zelf gemeten'})` : ''}`
   return `<div class="clash walk">
     <b>${esc(w.prev.name)} → ${esc(w.next.name)}</b>
     <span>${esc(DAYS[w.next.day - 1].label)} · ${fmt(w.prev.end_min)} → ${fmt(w.next.start_min)} · ${label}</span>
@@ -1431,7 +1433,7 @@ function plattegrondView() {
 
     <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
     <div class="card">
-      <p class="hint" style="margin-top:0">Zet hier hoe ver je tussen twee podia loopt, in meter. De app rekent met een gemiddelde wandelsnelheid van 3 km/u — ongeveer 50 meter per minuut — en waarschuwt in Ons programma als een overstap te krap is. Zonder ingevulde afstand zegt hij eerlijk dat de looptijd onbekend is. De afstanden hieronder zijn al berekend uit de plattegrond van 2026 (ijkpunt: Heineken–Alpha, 602 meter); vul je er zelf een in, dan telt jouw waarde.</p>
+      <p class="hint" style="margin-top:0">Zet hier hoe ver je tussen twee podia loopt, in meter. De app rekent met een gemiddelde wandelsnelheid van 3 km/u — ongeveer 50 meter per minuut — en waarschuwt in Ons programma als een overstap te krap is. Zonder ingevulde afstand zegt hij eerlijk dat de looptijd onbekend is. De afstanden hieronder zijn al berekend uit de plattegrond van 2026 (ijkpunt: Heineken–Alpha, 602 meter); vul je er zelf een in, dan telt jouw waarde. Achter elke afstand staat waar hij vandaan komt: <b>kaart</b> is berekend uit de plattegrond, <b>zelf gemeten</b> is door jullie ingevuld.</p>
       <div class="route-form">
         <select class="field" id="route-from">
           <option value="">Van…</option>
@@ -1450,9 +1452,7 @@ function plattegrondView() {
           ? `<ul class="list-plain route-list">${routes
               .map(
                 (r) =>
-                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min${
-                    r.source === 'kaart' ? ' · kaart' : ''
-                  }</b></li>`,
+                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b> ${routeSourceTag(r)}</li>`,
               )
               .join('')}</ul>`
           : '<p class="hint">Nog geen afstanden ingevuld.</p>'
@@ -1462,8 +1462,12 @@ function plattegrondView() {
     <div class="section-title"><b>Klopt de kaart?</b> · controle</div>
     <div class="card">
       <p class="hint" style="margin-top:0">Vergelijkt de afstanden die jullie zelf hebben ingevuld met de berekende afstanden uit de plattegrond van 2026. Een groot verschil betekent dat de kaart daar niet klopt — of dat de gelopen route een omweg was.</p>
-      <button class="btn ghost" data-act="route-check">Controleer de kaart</button>
+      <div class="filter-row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="route-check">Controleer de kaart</button>
+        <button class="btn ghost" data-act="route-calibrate">Herijk met mijn afstanden</button>
+      </div>
       ${routeCheckView()}
+      ${routeScaleView()}
     </div>
   `
 }
@@ -1482,6 +1486,18 @@ function routeCheckView() {
           `<li><span>${esc(stageName(r.from))} ↔ ${esc(stageName(r.to))}</span><b>jij ${r.userMeters} m · kaart ${r.mapMeters} m (${r.pct > 0 ? '+' : ''}${r.pct}%)</b>${
             Math.abs(r.pct) >= 25 ? ' <span class="tag">groot verschil</span>' : ''
           }</li>`,
+      )
+      .join('')}</ul>`
+}
+
+function routeScaleView() {
+  const result = state.scaleResult
+  if (!result) return ''
+  return `<p class="hint">Schaal herijkt met ${result.pairs.length} eigen ${result.pairs.length === 1 ? 'meting' : 'metingen'} · kaart × ${result.scale.toFixed(3)} · gemiddelde afwijking ${result.meanAbsBefore}% → <b>${result.meanAbsAfter}%</b>, grootste ${result.maxAbsBefore}% → ${result.maxAbsAfter}%. ${result.updated} kaartafstanden opnieuw doorgerekend; zelf gemeten afstanden bleven staan.</p>
+    <ul class="list-plain route-list">${result.pairs
+      .map(
+        (p) =>
+          `<li><span>${esc(stageName(p.from))} ↔ ${esc(stageName(p.to))}</span><b>jij ${p.userMeters} m · kaart ${p.mapAfter} m (${p.pctAfter > 0 ? '+' : ''}${p.pctAfter}%, was ${p.pctBefore > 0 ? '+' : ''}${p.pctBefore}%)</b></li>`,
       )
       .join('')}</ul>`
 }
@@ -1969,6 +1985,21 @@ function routeMinutes(from, to) {
   return row ? Number(row.minutes) : null
 }
 
+// Waar komt een afstand vandaan: uit de plattegrond of zelf gemeten?
+// Rijen zonder herkomst zijn ingevuld vóór die kolom bestond, dus zelf gemeten.
+function routeSourceTag(route) {
+  return route.source === 'kaart'
+    ? '<span class="tag source-badge source-kaart">kaart</span>'
+    : '<span class="tag source-badge source-zelf">zelf gemeten</span>'
+}
+
+function routeSource(from, to) {
+  const id = [from, to].sort().join('|')
+  const row = (state.data.routes || []).find((r) => r.id === id)
+  if (!row) return null
+  return row.source === 'kaart' ? 'kaart' : 'zelf'
+}
+
 function userById(id) {
   const user = (state.data.users || []).find((u) => u.id === id)
   return user ? user.name : 'Guusje'
@@ -2236,6 +2267,16 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'route-calibrate') {
+    const res = await post('/api/routes/calibrate', {})
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Herijken mislukt')
+    state.scaleResult = res
+    state.routeCheck = null
+    await fetchState(true)
+    toast(`Kaart herijkt ×${Number(res.scale).toFixed(3)}`)
+    return
+  }
+
   if (act === 'route-save') {
     const from = (document.getElementById('route-from') || {}).value || ''
     const to = (document.getElementById('route-to') || {}).value || ''
@@ -2246,6 +2287,7 @@ document.addEventListener('click', async (event) => {
     const res = await post('/api/route', { from, to, meters })
     if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
     state.routeCheck = null
+    state.scaleResult = null
     await fetchState(true)
     toast(`Afstand bewaard · ${walkMinutes(meters)} min lopen`)
     return

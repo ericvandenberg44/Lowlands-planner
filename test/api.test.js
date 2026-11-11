@@ -391,6 +391,34 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.ok(compared.mapMeters > 0, 'de kaart heeft een berekende waarde voor dezelfde overstap')
   assert.equal(compared.diff, compared.userMeters - compared.mapMeters)
 
+  // Een derde eigen meting, zodat er genoeg is om de schaal te herijken.
+  const third = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'lima', meters: 610 } })
+  assert.equal(third.status, 200)
+  const beforeCalibration = await state('u1')
+  const ownIds = ['alpha|bravo', 'bravo|echo', 'bravo|lima']
+  const ownBefore = beforeCalibration.routes.filter((r) => ownIds.includes(r.id))
+  const mapBefore = new Map(
+    beforeCalibration.routes.filter((r) => r.source === 'kaart').map((r) => [r.id, r.meters]),
+  )
+
+  const calibrated = await call('/api/routes/calibrate', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(calibrated.status, 200)
+  assert.ok(calibrated.data.scale > 0.5 && calibrated.data.scale < 1.6, 'de herijkte schaal blijft realistisch')
+  assert.ok(calibrated.data.updated > 0, 'de berekende overstappen zijn opnieuw doorgerekend')
+  assert.ok(
+    calibrated.data.meanAbsAfter <= calibrated.data.meanAbsBefore,
+    'na herijken liggen de berekende afstanden dichter bij de eigen metingen',
+  )
+
+  const afterCalibration = await state('u1')
+  for (const own of ownBefore) {
+    const row = afterCalibration.routes.find((r) => r.id === own.id)
+    assert.equal(row.meters, own.meters, 'eigen meters blijven staan bij herijken')
+  }
+  const mapAfter = new Map(afterCalibration.routes.filter((r) => r.source === 'kaart').map((r) => [r.id, r.meters]))
+  const rescaled = [...mapBefore].filter(([id, meters]) => mapAfter.get(id) !== meters)
+  assert.ok(rescaled.length > 0, 'de kaartafstanden zijn opnieuw berekend')
+
   const badRoute = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'alpha', minutes: 5 } })
   assert.equal(badRoute.status, 400)
   const slow = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'echo', minutes: 99 } })

@@ -291,6 +291,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
     if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
+    if (path === '/api/routes/calibrate' && request.method === 'POST') return await calibrateRoutes(env, user)
     if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
@@ -521,7 +522,10 @@ async function checkRoutes(env, user) {
   if (!me) return json({ error: 'Join required' }, 403)
 
   const rows = await env.DB.prepare('SELECT * FROM routes').all()
-  const map = new Map(SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters }]))
+  const scale = Number(await setting(env, 'map_scale')) || 1
+  const map = new Map(
+    SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters: Math.round(meters * scale) }]),
+  )
   const out = (rows.results || [])
     .filter((r) => map.has(r.id) && r.meters != null && r.source !== 'kaart')
     .map((r) => {
@@ -541,6 +545,80 @@ async function checkRoutes(env, user) {
     .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))
 
   return json({ rows: out, checked: out.length })
+}
+
+// Herijkt de schaal van de kaart met álle zelf gemeten afstanden samen: één
+// kleinste-kwadratenfactor die de metingen zo goed mogelijk volgt. De podia
+// blijven staan waar de kaart ze tekent; alleen de meters per pixel schuiven.
+async function calibrateRoutes(env, user) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const rows = await env.DB.prepare('SELECT * FROM routes').all()
+  const seed = new Map(SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters }]))
+  const measured = (rows.results || []).filter((r) => seed.has(r.id) && r.meters != null && r.source !== 'kaart')
+  if (measured.length < 3) {
+    return json({ error: 'Er zijn minstens drie zelf gemeten afstanden nodig om te herijken' }, 400)
+  }
+
+  let sumUserTimesMap = 0
+  let sumMapSquared = 0
+  for (const r of measured) {
+    const m = seed.get(r.id).meters
+    sumUserTimesMap += Number(r.meters) * m
+    sumMapSquared += m * m
+  }
+  const scale = Math.round((sumUserTimesMap / sumMapSquared) * 10000) / 10000
+  if (!(scale >= 0.6 && scale <= 1.6)) {
+    return json({ error: 'De metingen wijken te veel af van de kaart om de schaal te herijken' }, 400)
+  }
+
+  const oldScale = Number(await setting(env, 'map_scale')) || 1
+  const pct = (userMeters, mapMeters) => (mapMeters ? Math.round(((userMeters - mapMeters) / mapMeters) * 100) : 0)
+  const pairs = measured.map((r) => {
+    const s = seed.get(r.id)
+    const userMeters = Number(r.meters)
+    const mapBefore = Math.round(s.meters * oldScale)
+    const mapAfter = Math.round(s.meters * scale)
+    return {
+      id: r.id,
+      from: s.from,
+      to: s.to,
+      userMeters,
+      mapBefore,
+      mapAfter,
+      pctBefore: pct(userMeters, mapBefore),
+      pctAfter: pct(userMeters, mapAfter),
+    }
+  })
+
+  // Alleen overstappen die uit de kaart komen schuiven mee; eigen meters blijven staan.
+  const statements = (rows.results || [])
+    .filter((r) => r.source === 'kaart' && seed.has(r.id) && r.meters != null)
+    .map((r) => {
+      const meters = Math.round(seed.get(r.id).meters * scale)
+      return env.DB.prepare('UPDATE routes SET meters = ?, minutes = ? WHERE id = ?').bind(
+        meters,
+        Math.max(1, Math.round(meters / 50)),
+        r.id,
+      )
+    })
+  for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+  await setSetting(env, 'map_scale', String(scale))
+
+  const meanAbs = (key) => Math.round(pairs.reduce((sum, p) => sum + Math.abs(p[key]), 0) / pairs.length)
+  const maxAbs = (key) => pairs.reduce((max, p) => Math.max(max, Math.abs(p[key])), 0)
+
+  return json({
+    ok: true,
+    scale,
+    updated: statements.length,
+    pairs: pairs.sort((a, b) => Math.abs(b.pctAfter) - Math.abs(a.pctAfter)),
+    meanAbsBefore: meanAbs('pctBefore'),
+    meanAbsAfter: meanAbs('pctAfter'),
+    maxAbsBefore: maxAbs('pctBefore'),
+    maxAbsAfter: maxAbs('pctAfter'),
+  })
 }
 
 // Soort optreden. Staat op de act zelf, dus jullie zien en wijzigen hetzelfde.

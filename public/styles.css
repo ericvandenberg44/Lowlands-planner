@@ -2030,6 +2030,24 @@ textarea.notitie {
   font-size: 10px;
 }
 
+/* Herkomst van een loopafstand: gestippeld betekent berekend uit de plattegrond,
+   effen betekent zelf gemeten. Bewust geen nieuwe kleur: de beoordelingskleuren
+   blijven voor beoordelingen. */
+.source-badge {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.source-badge.source-kaart {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.source-badge.source-zelf {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
 /* Dag en podium naast elkaar in de artiestenlijst. */
 .filter-row {
   display: grid;
