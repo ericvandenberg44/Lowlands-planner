@@ -375,6 +375,12 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
     'een berekende overstap uit seed-routes.js staat in de lijst',
   )
 
+  assert.equal(
+    (await state('u1')).joinCode,
+    'biddinghuizen2027',
+    'de huiscode staat in de gedeelde staat, zodat je hem kunt delen',
+  )
+
   const byMeters = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 250 } })
   assert.equal(byMeters.status, 200)
   const meterRow = (await state('u1')).routes.find((r) => r.id === 'bravo|echo')

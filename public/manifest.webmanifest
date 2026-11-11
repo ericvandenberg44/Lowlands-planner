@@ -2,6 +2,8 @@
   "name": "Lowlands Planner – Eric & Guusje",
   "short_name": "Lowlands",
   "description": "Gedeelde Lowlands-planner voor Eric en Guusje.",
+  "id": "/",
+  "lang": "nl",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

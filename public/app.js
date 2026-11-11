@@ -1517,6 +1517,19 @@ function instellingenView() {
       </div>
     </div>
 
+    <div class="section-title"><b>Op je telefoon</b> · samen delen</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Jullie zitten in dezelfde omgeving: wat jij beoordeelt ziet ${esc(
+        partner || 'de ander',
+      )} meteen, en andersom. Nodig de ander uit met de link hieronder — de huiscode zit er dan al in.</p>
+      <p style="margin:0 0 10px">Huiscode: <b>${esc(state.data.joinCode || '')}</b></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" data-act="share-app">Deel de app</button>
+        <button class="btn ghost" data-act="copy-invite">Kopieer link</button>
+      </div>
+      <p class="hint">Op je beginscherm zetten: op de <b>iPhone</b> in Safari via Deel → Zet op beginscherm; op <b>Android</b> in Chrome via het menu ⋮ → App installeren. Daarna opent hij zonder adresbalk.</p>
+    </div>
+
     <div class="section-title"><b>Back-up</b> · export</div>
     <div class="card">
       <p class="hint" style="margin-top:0">Download al jullie beoordelingen, notities, keuzes, looptijden en het volledige schema als één JSON-bestand. Bewaar het veilig — dit is de terugvaloptie.</p>
@@ -1812,6 +1825,7 @@ function authView() {
 
 function joinView() {
   const suggested = ['Eric', 'Guusje']
+  const invite = new URLSearchParams(location.search).get('code') || ''
   return `<div class="auth">
     <div>
       <h1>Welkom</h1>
@@ -1819,7 +1833,7 @@ function joinView() {
     </div>
     <div>
       <span class="label">Huiscode</span>
-      <input class="field" id="join-code" autocapitalize="none" autocomplete="off" placeholder="huiscode" />
+      <input class="field" id="join-code" value="${esc(invite)}" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="huiscode" />
       <span class="label">Jouw naam</span>
       <input class="field" id="join-name" placeholder="bijv. Eric" />
       <div class="badge-row">
@@ -1883,6 +1897,32 @@ function tipView(act) {
 
 function scheduled() {
   return (state.data.acts || []).filter((a) => a.day != null && !a.cancelled)
+}
+
+// Deelbare link met de huiscode erin, zodat de ander alleen nog zijn naam kiest.
+function inviteLink() {
+  const code = state.data.joinCode || ''
+  return code ? `${location.origin}/?code=${encodeURIComponent(code)}` : location.origin + '/'
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
 }
 
 function stageName(id) {
@@ -2311,6 +2351,24 @@ document.addEventListener('click', async (event) => {
     await fetchState(true)
     toast('Gezien')
     return
+  }
+
+  if (act === 'share-app' || act === 'copy-invite') {
+    const link = inviteLink()
+    if (act === 'share-app' && navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Lowlands-planner',
+          text: `Huiscode ${state.data.joinCode || ''}`,
+          url: link,
+        })
+        return
+      } catch (err) {
+        if (err && err.name === 'AbortError') return
+      }
+    }
+    const copied = await copyText(link)
+    return toast(copied ? 'Link gekopieerd' : 'Delen lukte niet')
   }
 
   if (act === 'notify') {

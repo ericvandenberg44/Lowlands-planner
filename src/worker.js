@@ -373,6 +373,7 @@ async function getState(env, user) {
       changes: (changes.results || []).map((c) => ({ ...c, isNew: Number(c.id) > lastSeen })),
       news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
       newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
+      joinCode: JOIN_CODE,
       serverTime: now(),
     },
     200,
