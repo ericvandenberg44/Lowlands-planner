@@ -521,6 +521,9 @@ async function setRoute(env, user, data) {
   if (!from || !to || from === to) return json({ error: 'Kies twee verschillende podia' }, 400)
   if (!Number.isInteger(meters) || meters < 10 || meters > 3000) return json({ error: 'Afstand moet tussen 10 en 3000 meter zijn' }, 400)
   const minutes = Math.max(1, Math.round(meters / 50))
+  // 'klok' betekent: op het terrein gemeten met de loopklok. Zulke metingen
+  // tellen net als zelf ingevulde afstanden, maar blijven herkenbaar.
+  const source = data.source === 'klok' ? 'klok' : 'zelf'
 
   const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
   if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
@@ -528,10 +531,10 @@ async function setRoute(env, user, data) {
   const [a, b] = [from, to].sort()
   const id = `${a}|${b}`
   await env.DB.prepare(
-    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, 'zelf')
-     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = 'zelf', updated_at = excluded.updated_at`,
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = excluded.source, updated_at = excluded.updated_at`,
   )
-    .bind(id, a, b, minutes, meters, now())
+    .bind(id, a, b, minutes, meters, now(), source)
     .run()
   return json({ ok: true, id, minutes, meters })
 }

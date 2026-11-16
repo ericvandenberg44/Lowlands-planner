@@ -4,11 +4,16 @@ import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
 import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
+import { clockText, measuredMinutes, startWalk, stopWalk, validWalk, walkSeconds, WALK_CLOCK_KEY } from './walkclock.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
 // sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
 // het bestand is uitgevoerd.
 const QUEUE_KEY = 'll27:queue'
+
+// De loopklok op het terrein. Staat hier om dezelfde reden als de wachtrij-
+// sleutel: de startcode leest hem al meteen, de functies staan verderop.
+let walkClockTimer = null
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -123,6 +128,7 @@ const state = {
   scaleResult: null,
   positionResult: null,
   queue: [],
+  walk: null,
   flushing: false,
   prev: null,
   schemaFilter: 'alles',
@@ -149,6 +155,8 @@ function editionOption(id) {
 /* ------------------------------- boot ------------------------------------ */
 
 state.queue = loadQueue()
+state.walk = loadWalk()
+walkClockTick()
 loadCache()
 render()
 fetchState()
@@ -1570,7 +1578,7 @@ function walkCard(w) {
   const label =
     w.minutes == null
       ? `afstand ${stageName(w.prev.stage_id)} → ${stageName(w.next.stage_id)} is nog niet ingesteld`
-      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : 'zelf gemeten'})` : ''}`
+      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : w.source === 'klok' ? 'met de klok gemeten' : 'zelf gemeten'})` : ''}`
   return `<div class="clash walk">
     <b>${esc(w.prev.name)} → ${esc(w.next.name)}</b>
     <span>${esc(DAYS[w.next.day - 1].label)} · ${fmt(w.prev.end_min)} → ${fmt(w.next.start_min)} · ${label}</span>
@@ -1598,6 +1606,12 @@ function plattegrondView() {
       <div class="stage-list">
         ${stages.map((s) => `<span class="tag stage">${esc(s.name)}</span>`).join('')}
       </div>
+    </div>
+
+        <div class="section-title"><b>Loopklok</b> · onderweg meten</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Op het terrein meet je de overstap zelf: tik bij het podium waar je weggaat op <b>Start lopen</b>, en bij aankomst op <b>Aankomst</b>. Die tijd komt als eigen meting in de berekening — het vertrekadvies en de waarschuwingen bij te krappe overstappen gebruiken hem daarna in plaats van de kaart.</p>
+      ${walkClockView()}
     </div>
 
     <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
@@ -2321,16 +2335,96 @@ function routeMinutes(from, to) {
 // Waar komt een afstand vandaan: uit de plattegrond of zelf gemeten?
 // Rijen zonder herkomst zijn ingevuld vóór die kolom bestond, dus zelf gemeten.
 function routeSourceTag(route) {
-  return route.source === 'kaart'
-    ? '<span class="tag source-badge source-kaart">kaart</span>'
-    : '<span class="tag source-badge source-zelf">zelf gemeten</span>'
+  if (route.source === 'kaart') return '<span class="tag source-badge source-kaart">kaart</span>'
+  if (route.source === 'klok') return '<span class="tag source-badge source-zelf">met de klok</span>'
+  return '<span class="tag source-badge source-zelf">zelf gemeten</span>'
 }
 
 function routeSource(from, to) {
   const id = [from, to].sort().join('|')
   const row = (state.data.routes || []).find((r) => r.id === id)
   if (!row) return null
-  return row.source === 'kaart' ? 'kaart' : 'zelf'
+  if (row.source === 'kaart') return 'kaart'
+  return row.source === 'klok' ? 'klok' : 'zelf'
+}
+
+// De loopklok: start bij het ene podium, aankomst bij het andere. De lopende
+// meting staat in de opslag, zodat een herstart of een vergrendeld scherm hem
+// niet kwijtmaakt.
+function loadWalk() {
+  try {
+    return validWalk(JSON.parse(localStorage.getItem(WALK_CLOCK_KEY) || 'null'))
+  } catch {
+    return null
+  }
+}
+
+function persistWalk() {
+  try {
+    if (state.walk) localStorage.setItem(WALK_CLOCK_KEY, JSON.stringify(state.walk))
+    else localStorage.removeItem(WALK_CLOCK_KEY)
+  } catch {
+    // Zonder opslag loopt de klok gewoon door zolang de app open is.
+  }
+}
+
+// De teller in beeld blijft tikken zonder de hele pagina opnieuw te bouwen.
+function walkClockTick() {
+  if (walkClockTimer || !state.walk || state.walk.stoppedAt != null) return
+  walkClockTimer = setInterval(() => {
+    const el = document.getElementById('walk-elapsed')
+    if (!el || !state.walk || state.walk.stoppedAt != null) {
+      clearInterval(walkClockTimer)
+      walkClockTimer = null
+      return
+    }
+    el.textContent = clockText(walkSeconds(state.walk))
+  }, 1000)
+}
+
+function walkClockView() {
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const options = (selected) =>
+    stages
+      .map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`)
+      .join('')
+  const walk = state.walk
+
+  if (!walk) {
+    return `
+      <div class="filter-row" style="gap:8px;flex-wrap:wrap">
+        <select class="field" id="walk-from"><option value="">Vanaf welk podium…</option>${options(null)}</select>
+        <button class="btn" data-act="walk-start">Start lopen</button>
+      </div>`
+  }
+
+  const seconds = walkSeconds(walk)
+  if (walk.stoppedAt == null) {
+    return `
+      <div class="walk-clock running">
+        <div class="walk-clock-line"><b>${esc(stageName(walk.from))}</b> · onderweg <span class="walk-elapsed" id="walk-elapsed">${clockText(seconds)}</span></div>
+        <select class="field" id="walk-to"><option value="">Waar kom je aan…</option>${options(null)}</select>
+        <div class="filter-row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn" data-act="walk-stop">Aankomst — stop</button>
+          <button class="btn ghost" data-act="walk-cancel">Afbreken</button>
+        </div>
+      </div>`
+  }
+
+  const minutes = measuredMinutes(seconds)
+  return `
+    <div class="walk-clock done">
+      <div class="walk-clock-line"><b>${esc(stageName(walk.from))} → ${esc(stageName(walk.to))}</b> · ${clockText(seconds)}</div>
+      <p class="hint" style="margin:6px 0 0">${
+        minutes == null
+          ? 'Dat is te kort om als looptijd te bewaren. Meet opnieuw met de klok.'
+          : `Dat is ${minutes} min lopen — bewaar het als eigen meting van deze overstap.`
+      }</p>
+      <div class="filter-row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+        ${minutes == null ? '' : `<button class="btn" data-act="walk-save">Bewaar ${minutes} min</button>`}
+        <button class="btn ghost" data-act="walk-cancel">Weggooien</button>
+      </div>
+    </div>`
 }
 
 function userById(id) {
@@ -2624,6 +2718,49 @@ document.addEventListener('click', async (event) => {
     const sent = await flushQueue()
     if (sent) return toast('Alles verzonden')
     toast(state.queue.length ? 'Nog geen bereik — de invoer blijft bewaard' : 'Niets meer te verzenden')
+    return
+  }
+
+  if (act === 'walk-start') {
+    const from = (document.getElementById('walk-from') || {}).value || ''
+    if (!from) return toast('Kies eerst het podium waar je weggaat')
+    state.walk = startWalk(from, Date.now())
+    if (!state.walk) return toast('Klok starten mislukt')
+    persistWalk()
+    walkClockTick()
+    render({ keepScroll: true })
+    toast('Klok loopt — tik op Aankomst bij het volgende podium')
+    return
+  }
+
+  if (act === 'walk-stop') {
+    const to = (document.getElementById('walk-to') || {}).value || ''
+    if (!to) return toast('Kies het podium waar je aankomt')
+    const stopped = stopWalk(state.walk, to, Date.now())
+    if (!stopped) return toast('Kies een ander podium dan waar je wegging')
+    state.walk = stopped
+    persistWalk()
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'walk-save') {
+    const walk = state.walk
+    const minutes = walk && walk.to ? measuredMinutes(walkSeconds(walk)) : null
+    if (!walk || !walk.to || minutes == null) return toast('Geen geldige meting om te bewaren')
+    const res = await post('/api/route', { from: walk.from, to: walk.to, minutes, source: 'klok' })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Looptijd niet opgeslagen')
+    state.walk = null
+    persistWalk()
+    await fetchState(true)
+    toast(`Looptijd bewaard · ${stageName(walk.from)} ↔ ${stageName(walk.to)} ${minutes} min`)
+    return
+  }
+
+  if (act === 'walk-cancel') {
+    state.walk = null
+    persistWalk()
+    render({ keepScroll: true })
     return
   }
 

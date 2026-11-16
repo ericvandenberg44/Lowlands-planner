@@ -2155,3 +2155,10 @@ textarea.notitie {
 .leave-line { margin-top: 4px; font-size: 12px; color: var(--muted); }
 .leave-line.soon { color: var(--text); }
 .leave-line.late { color: var(--pink); font-weight: 600; }
+
+/* Loopklok: vaste cijfers, zodat de teller niet staat te dansen. */
+.walk-clock { margin-top: 10px; }
+.walk-clock-line { font-size: 14px; margin-bottom: 8px; }
+.walk-clock-line .walk-elapsed { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text); }
+.walk-clock.running .walk-clock-line { color: var(--pink); }
+.walk-clock .field { width: 100%; margin-bottom: 8px; }

@@ -429,6 +429,17 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   const tooFar = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'echo', meters: 9000 } })
   assert.equal(tooFar.status, 400)
 
+  const clock = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'lima', to: 'echo', minutes: 13, source: 'klok' },
+  })
+  assert.equal(clock.status, 200)
+  const clockRow = (await state('u1')).routes.find((r) => r.id === 'echo|lima')
+  assert.equal(clockRow.minutes, 13, 'de gemeten tijd is de looptijd van de overstap')
+  assert.equal(clockRow.meters, 650, 'de app bewaart de afstand die bij 3 km/u bij die tijd hoort')
+  assert.equal(clockRow.source, 'klok', 'een klokmeting blijft herkenbaar als eigen meting')
+
   const check = await call('/api/routes/check', { user: 'u1' })
   assert.equal(check.status, 200)
   const compared = check.data.rows.find((r) => r.id === 'bravo|echo')
