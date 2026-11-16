@@ -1594,6 +1594,7 @@ function nieuwsView() {
     <div class="news-fresh">
       <span class="hint" style="margin:0">${newsFreshness(items)}</span>
       <button class="chip" style="padding:4px 10px;font-size:12px" data-act="news-refresh">Ververs</button>
+      <span class="hint" style="margin:0;width:100%;font-size:12px">Bronnen: lowlands.nl (officieel) · Festileaks · 3voor12 · OOR · Festivalinfo</span>
     </div>
 
     <div class="card" style="margin-top:12px">

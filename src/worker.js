@@ -9,7 +9,7 @@ import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePositi
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
-import { FEED_URLS, dutchDate, feedItems, lowlandsItems, newsIdFor, rumorTitle } from './news-feed.js'
+import { SOURCES, dutchDate, feedItems, lowlandsItems, newsIdFor, rumorTitle, updateItems } from './news-feed.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -1163,35 +1163,86 @@ async function exportAll(env) {
 
 /* ------------------------------ nieuws & geruchten ------------------------- */
 
-// Nieuwe berichten ophalen bij de nieuwsbron en alleen wat Lowlands in de titel
-// noemt bewaren, met de echte publicatiedatum en link. Zo doet de knop Ververs
-// echt iets: hij laadt niet dezelfde lijst opnieuw, maar kijkt of er iets bij is.
+// Nieuwe berichten ophalen bij alle bronnen (officieel lowlands.nl, Festileaks,
+// 3voor12, OOR, Festivalinfo) en alleen wat over Lowlands gaat bewaren, met de
+// echte publicatiedatum, link en bronnaam. Zo doet de knop Ververs echt iets:
+// hij laadt niet dezelfde lijst opnieuw, maar kijkt of er iets bij is.
+//
+// NEWS_FEED_URL en NEWS_SOURCES zijn testhaken: daarmee wijst een test de
+// verversing naar een eigen feed of pagina in plaats van het echte internet.
+function newsSources(env) {
+  if (env.NEWS_SOURCES) {
+    try {
+      const list = JSON.parse(String(env.NEWS_SOURCES))
+      if (Array.isArray(list) && list.length) {
+        return list
+          .map((source) => ({
+            name: String(source.name || 'Bron').slice(0, 40),
+            type: source.type === 'html' ? 'html' : 'rss',
+            official: Boolean(source.official),
+            urls: (Array.isArray(source.urls) ? source.urls : [source.url]).filter(Boolean).map(String),
+          }))
+          .filter((source) => source.urls.length)
+      }
+    } catch {
+      // Ongeldige testhaak: gewoon de echte bronnen gebruiken.
+    }
+  }
+  if (env.NEWS_FEED_URL) {
+    return [{ name: 'Festileaks', type: 'rss', official: false, urls: [String(env.NEWS_FEED_URL)] }]
+  }
+  return SOURCES
+}
+
 async function refreshNews(env) {
   await syncNewsSeed(env)
-  // Eerst de Lowlands-tag van Festileaks, dan de hoofdfeed als terugval.
-  // NEWS_FEED_URL laat een andere bron instellen zonder codewijziging (en maakt
-  // het testen met een eigen feed mogelijk).
-  const sources = env.NEWS_FEED_URL ? [String(env.NEWS_FEED_URL)] : FEED_URLS
+  const today = now().slice(0, 10)
+  const perSource = []
   let items = []
   let checked = 0
   let reached = false
-  for (const url of sources) {
-    try {
-      const res = await fetch(url, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
-      if (!res.ok) continue
-      const xml = await res.text()
-      reached = true
-      checked += feedItems(xml).length
-      const found = lowlandsItems(xml)
-      if (found.length) {
-        items = found
-        break
+
+  for (const source of newsSources(env)) {
+    let found = []
+    // De officiële updates staan in HTML; de andere bronnen leveren RSS.
+    if (source.type === 'html') {
+      try {
+        const res = await fetch(source.urls[0], { headers: { accept: 'text/html' } })
+        if (res.ok) {
+          reached = true
+          const cards = updateItems(await res.text(), today)
+          checked += cards.length
+          found = cards.slice(0, 6)
+        }
+      } catch {
+        // Volgende bron; onderaan blijkt of er helemaal niets bereikbaar was.
       }
-    } catch {
-      // Volgende bron proberen; onderaan blijkt of er helemaal niets bereikbaar was.
+    } else {
+      // Eerst de eigen tagpagina van een bron, dan de brede feed als terugval.
+      for (const url of source.urls) {
+        try {
+          const res = await fetch(url, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
+          if (!res.ok) continue
+          const xml = await res.text()
+          reached = true
+          checked += feedItems(xml).length
+          found = lowlandsItems(xml, 8)
+          if (found.length) break
+        } catch {
+          // Volgende bron proberen.
+        }
+      }
     }
+    perSource.push({ name: source.name, found: found.length })
+    items = items.concat(found.map((item) => ({ ...item, name: source.name, official: source.official })))
   }
+
   const error = reached ? null : 'De nieuwsbron is niet bereikbaar'
+
+  // Nieuwste eerst over alle bronnen heen, en per verversing een bovengrens zodat
+  // één lange feed niet in tientallen rijen verandert.
+  items.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+  items = items.slice(0, 20)
 
   const existing = await env.DB.prepare('SELECT id, source_url FROM news').all()
   const known = new Set()
@@ -1205,6 +1256,9 @@ async function refreshNews(env) {
   for (const item of items) {
     const id = newsIdFor(item.link)
     if (known.has(id) || known.has(item.link)) continue
+    // Wat lowlands.nl zelf plaatst is nieuws; bij de andere bronnen bepaalt de
+    // titel of het een gerucht is.
+    const kind = item.official ? 'nieuws' : rumorTitle(item.title) ? 'gerucht' : 'nieuws'
     await env.DB.prepare(
       `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL, 'feed', ?)`,
@@ -1213,18 +1267,19 @@ async function refreshNews(env) {
         id,
         item.title.slice(0, 160),
         item.summary || null,
-        rumorTitle(item.title) ? 'gerucht' : 'nieuws',
+        kind,
         item.publishedAt,
         item.link,
-        `Festileaks, ${dutchDate(item.publishedAt)}`,
+        `${item.name}, ${dutchDate(item.publishedAt)}`,
         stamp,
       )
       .run()
     known.add(id)
+    known.add(item.link)
     added += 1
   }
 
-  return json({ ok: true, checked, added, error })
+  return json({ ok: true, checked, added, error, sources: perSource })
 }
 
 // Nieuws toevoegen: titel is verplicht, een bron mag leeg zijn maar wordt dan ook
