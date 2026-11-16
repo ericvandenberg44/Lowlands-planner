@@ -121,7 +121,7 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, from_stage TEXT, to_stage TEXT, minutes INTEGER, meters INTEGER, updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS tips (id INTEGER PRIMARY KEY AUTOINCREMENT, from_user TEXT, to_user TEXT, act_id TEXT, message TEXT, created_at TEXT, read_at TEXT)`,
       // Gelopen wandelingen uit een gps-bestand: tijd en afstand, niet het spoor.
-      `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT, fingerprint TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_walks_user ON walks (user_id, started_at)`,
       `CREATE INDEX IF NOT EXISTS idx_tips_act ON tips (act_id)`,
     ]
@@ -135,6 +135,7 @@ function ensureSchema(env) {
       'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
       'ALTER TABLE routes ADD COLUMN source TEXT',
+      'ALTER TABLE walks ADD COLUMN fingerprint TEXT',
     ]) {
       try {
         await env.DB.prepare(sql).run()
@@ -151,6 +152,14 @@ function ensureSchema(env) {
       // geen routes-tabel in deze omgeving
     }
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_acts_edition ON acts (edition, day, start_min)').run()
+    // Hetzelfde bestand twee keer importeren mag niet dubbel tellen.
+    try {
+      await env.DB.prepare(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_walks_unique ON walks (user_id, fingerprint)',
+      ).run()
+    } catch {
+      // oude rijen zonder fingerprint hebben een lege waarde; die botsen niet
+    }
 
     for (const edition of Object.values(EDITIONS)) {
       await env.DB.prepare('INSERT OR IGNORE INTO festival (id, name, start_date, end_date) VALUES (?, ?, ?, ?)')
@@ -304,6 +313,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
     if (path === '/api/walks' && request.method === 'POST') return await addWalk(env, user, await body(request))
     if (path === '/api/walks/claim' && request.method === 'POST') return await claimWalks(env, user)
+    if (path === '/api/walks/remove' && request.method === 'POST') return await removeWalk(env, user, await body(request))
     if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
     if (path === '/api/routes/calibrate' && request.method === 'POST') return await calibrateRoutes(env, user)
     if (path === '/api/routes/position' && request.method === 'POST') return await calibratePosition(env, user, await body(request))
@@ -604,24 +614,78 @@ async function addWalk(env, user, data) {
   const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
   if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
 
+  // Hetzelfde bestand nog eens importeren is dezelfde wandeling: niets dubbel
+  // tellen en de overstap niet opnieuw overschrijven.
+  const fingerprint = `${startedAt}|${seconds}|${meters}`
+  const existing = await env.DB.prepare('SELECT id FROM walks WHERE user_id = ? AND fingerprint = ?')
+    .bind(user.sub, fingerprint)
+    .first()
+  if (existing) return json({ ok: true, duplicate: true, id: existing.id })
+
   const minutes = Math.max(1, Math.round(seconds / 60))
-  await env.DB.prepare(
-    'INSERT INTO walks (user_id, from_stage, to_stage, meters, seconds, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  )
-    .bind(user.sub, from, to, meters, seconds, startedAt, now())
-    .run()
+  try {
+    await env.DB.prepare(
+      'INSERT INTO walks (user_id, from_stage, to_stage, meters, seconds, started_at, created_at, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+      .bind(user.sub, from, to, meters, seconds, startedAt, now(), fingerprint)
+      .run()
+  } catch {
+    // Twee keer tegelijk geïmporteerd: de unieke index vangt het alsnog af.
+    return json({ ok: true, duplicate: true })
+  }
 
   // De overstap zelf rekent met de gemeten tijd; de afstand die daarbij hoort
   // is die van 3 km/u, zodat het vertrekadvies dezelfde minuten geeft.
-  const [a, b] = [from, to].sort()
-  await env.DB.prepare(
-    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, 'gpx')
-     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = 'gpx', updated_at = excluded.updated_at`,
-  )
-    .bind(`${a}|${b}`, a, b, minutes, minutes * 50, now())
-    .run()
+  await upsertRoute(env, from, to, minutes, minutes * 50, 'gpx')
 
   return json({ ok: true, minutes, meters, seconds, from, to })
+}
+
+async function upsertRoute(env, from, to, minutes, meters, source) {
+  const [a, b] = [from, to].sort()
+  await env.DB.prepare(
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = excluded.source, updated_at = excluded.updated_at`,
+  )
+    .bind(`${a}|${b}`, a, b, minutes, meters, now(), source)
+    .run()
+}
+
+// Een verkeerd geïmporteerde wandeling weghalen. De overstap gaat terug naar
+// wat er nog is: een andere wandeling voor hetzelfde stuk, anders de afstand van
+// de kaart, en anders helemaal geen meting — geen verzonnen tijd.
+async function removeWalk(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+  if ((await walksOwner(env)) !== user.sub) return json({ error: 'De import hoort bij een ander account' }, 403)
+
+  const id = Number(data.id)
+  if (!Number.isInteger(id) || id <= 0) return json({ error: 'Onbekende wandeling' }, 400)
+
+  const walk = await env.DB.prepare('SELECT * FROM walks WHERE id = ? AND user_id = ?').bind(id, user.sub).first()
+  if (!walk) return json({ error: 'Wandeling niet gevonden' }, 404)
+  await env.DB.prepare('DELETE FROM walks WHERE id = ?').bind(id).run()
+
+  const [a, b] = [walk.from_stage, walk.to_stage].sort()
+  const latest = await env.DB.prepare(
+    `SELECT seconds FROM walks WHERE (from_stage = ? AND to_stage = ?) OR (from_stage = ? AND to_stage = ?)
+     ORDER BY started_at DESC, id DESC LIMIT 1`,
+  )
+    .bind(a, b, b, a)
+    .first()
+  const seed = SEED_ROUTES.find(([routeId]) => routeId === `${a}|${b}`)
+
+  if (latest) {
+    const minutes = Math.max(1, Math.round(Number(latest.seconds) / 60))
+    await upsertRoute(env, a, b, minutes, minutes * 50, 'gpx')
+    return json({ ok: true, route: 'gpx', minutes })
+  }
+  if (seed) {
+    await upsertRoute(env, a, b, seed[4], seed[3], 'kaart')
+    return json({ ok: true, route: 'kaart' })
+  }
+  await env.DB.prepare('DELETE FROM routes WHERE id = ?').bind(`${a}|${b}`).run()
+  return json({ ok: true, route: null })
 }
 
 // Vergelijkt de afstanden die jullie zelf hebben ingevuld met de berekende

@@ -130,6 +130,7 @@ const state = {
   positionResult: null,
   queue: [],
   walk: null,
+  walkConfirm: null,
   gpx: null,
   flushing: false,
   prev: null,
@@ -2355,7 +2356,11 @@ function gpxImportView() {
         .slice(0, 5)
         .map(
           (w) =>
-            `<li><span>${esc(stageName(w.from_stage))} → ${esc(stageName(w.to_stage))} · ${esc(walkWhen(w.started_at))}</span><b>${Math.max(1, Math.round(Number(w.seconds) / 60))} min · ${kmText(w.meters)}</b></li>`,
+            `<li><span>${esc(stageName(w.from_stage))} → ${esc(stageName(w.to_stage))} · ${esc(walkWhen(w.started_at))}</span><b>${Math.max(1, Math.round(Number(w.seconds) / 60))} min · ${kmText(w.meters)}</b> ${
+              state.walkConfirm === w.id
+                ? `<button class="chip danger" data-act="walk-remove" data-id="${esc(w.id)}">Weg ermee</button> <button class="chip" data-act="walk-remove-cancel">Nee</button>`
+                : `<button class="chip" data-act="walk-ask" data-id="${esc(w.id)}" aria-label="Wandeling verwijderen">✕</button>`
+            }</li>`,
         )
         .join('')}</ul>`
     : ''
@@ -2848,7 +2853,38 @@ document.addEventListener('click', async (event) => {
     if (!res || res.error) return toast(res && res.error ? res.error : 'Wandeling niet opgeslagen')
     state.gpx = null
     await fetchState(true)
+    // Hetzelfde bestand nog eens? Dan is er niets toegevoegd en niets overschreven.
+    if (res.duplicate) return toast('Deze wandeling stond er al bij — niets dubbel geteld')
     toast(`Wandeling bewaard · ${res.minutes} min · ${kmText(gpx.meters)}`)
+    return
+  }
+
+  if (act === 'walk-ask') {
+    state.walkConfirm = Number(target.dataset.id) || null
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'walk-remove-cancel') {
+    state.walkConfirm = null
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'walk-remove') {
+    const id = Number(target.dataset.id)
+    if (!id) return
+    state.walkConfirm = null
+    const res = await post('/api/walks/remove', { id })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Verwijderen mislukt')
+    await fetchState(true)
+    toast(
+      res.route === 'kaart'
+        ? 'Wandeling weg — de overstap komt weer van de kaart'
+        : res.route === 'gpx'
+          ? 'Wandeling weg — een andere meting geldt nu'
+          : 'Wandeling weg',
+    )
     return
   }
 

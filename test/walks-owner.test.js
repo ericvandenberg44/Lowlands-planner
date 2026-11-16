@@ -58,6 +58,52 @@ test('de Strava-import hoort bij het eerste account, niet bij een naam', async (
   assert.equal((await join('account-a', 'Eric')).status, 200)
   const afterRename = await call('/api/state', { user: 'account-a' })
   assert.equal(afterRename.data.canImportWalks, true, 'naamsverandering doet niets met de eigenaar')
+})
+
+test('hetzelfde bestand telt niet dubbel en een verkeerde import kun je weghalen', async () => {
+  const walkBody = {
+    from: 'heineken',
+    to: 'lima',
+    seconds: 900,
+    meters: 700,
+    startedAt: '2026-08-22T18:00:00.000Z',
+  }
+  const first = await call('/api/walks', { user: 'account-a', method: 'POST', body: walkBody })
+  assert.equal(first.status, 200)
+  assert.equal(first.data.minutes, 15)
+
+  // Intussen een andere meting voor dezelfde overstap: een dubbele import mag
+  // die niet opnieuw overschrijven.
+  await call('/api/route', { user: 'account-a', method: 'POST', body: { from: 'heineken', to: 'lima', minutes: 9 } })
+  const duplicate = await call('/api/walks', { user: 'account-a', method: 'POST', body: walkBody })
+  assert.equal(duplicate.status, 200)
+  assert.equal(duplicate.data.duplicate, true, 'hetzelfde bestand is dezelfde wandeling')
+
+  const afterDuplicate = await call('/api/state', { user: 'account-a' })
+  assert.equal(afterDuplicate.data.walks.length, 1, 'geen tweede rij in het totaal')
+  assert.equal(
+    afterDuplicate.data.routes.find((r) => r.id === 'heineken|lima').minutes,
+    9,
+    'de overstap blijft zoals hij was',
+  )
+
+  // Verwijderen: wandeling weg, overstap terug naar de kaart.
+  const imported = afterDuplicate.data.walks[0]
+  const foreign = await call('/api/walks/remove', { user: 'account-b', method: 'POST', body: { id: imported.id } })
+  assert.equal(foreign.status, 403, 'de ander kan jouw wandeling niet weghalen')
+  const removed = await call('/api/walks/remove', { user: 'account-a', method: 'POST', body: { id: imported.id } })
+  assert.equal(removed.status, 200)
+  assert.equal(removed.data.route, 'kaart', 'de overstap komt weer van de kaart')
+
+  const afterRemove = await call('/api/state', { user: 'account-a' })
+  assert.equal(afterRemove.data.walks.length, 0, 'de wandeling is weg uit het totaal')
+  const restored = afterRemove.data.routes.find((r) => r.id === 'heineken|lima')
+  assert.equal(restored.source, 'kaart', 'de kaartafstand geldt weer')
+
+  // Na verwijderen mag hetzelfde bestand opnieuw: het is geen duplicaat meer.
+  const again = await call('/api/walks', { user: 'account-a', method: 'POST', body: walkBody })
+  assert.equal(again.status, 200)
+  assert.notEqual(again.data.duplicate, true, 'opnieuw importeren kan na verwijderen')
 
   await mf.dispose()
 })
