@@ -1,0 +1,18 @@
+{
+  "source": "public/logo.svg",
+  "sha256": "d57aec50168c4dcd99c3eafb5d0cc0968b2b6c0ac5b94a94f5b7509e95f1a3b9",
+  "icons": [
+    {
+      "file": "public/icon-180.png",
+      "size": 180
+    },
+    {
+      "file": "public/icon-192.png",
+      "size": 192
+    },
+    {
+      "file": "public/icon-512.png",
+      "size": 512
+    }
+  ]
+}
