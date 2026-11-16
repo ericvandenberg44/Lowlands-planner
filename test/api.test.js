@@ -275,6 +275,14 @@ test('nieuws staat op datum gesorteerd met de nieuwste bovenaan', async () => {
   assert.ok(data.news.every((n) => /^https?:\/\//.test(n.source_url)))
   assert.equal(data.news.find((n) => n.title.includes('Aguilera kanshebber')).kind, 'gerucht')
   assert.equal(data.news.find((n) => n.title.includes('20, 21 en 22 augustus')).kind, 'nieuws')
+
+  // Het nieuwste bericht is recent: de lijst mag niet op 5 november blijven steken.
+  assert.equal(data.news[0].published_at, '2026-11-11')
+  assert.ok(data.news[0].source_label, 'het nieuwste bericht heeft een bron met datum')
+  assert.ok(
+    data.news.filter((n) => n.published_at > '2026-11-05').length >= 3,
+    'er staat nieuws van na 5 november in',
+  )
 })
 
 test('een belangrijk nieuwtje waarschuwt de ander, niet jezelf', async () => {
@@ -285,7 +293,9 @@ test('een belangrijk nieuwtje waarschuwt de ander, niet jezelf', async () => {
       title: 'Testnieuwtje',
       summary: 'Voor de test',
       kind: 'nieuws',
-      publishedAt: '2026-11-05',
+      // Vandaag, zodat dit bericht echt bovenaan hoort te staan; de nieuwsseed
+      // loopt inmiddels tot 11 november 2026.
+      publishedAt: new Date().toISOString().slice(0, 10),
       sourceUrl: 'https://example.com/bericht',
       important: true,
     },

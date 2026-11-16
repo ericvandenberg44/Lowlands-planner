@@ -8,9 +8,56 @@
 //
 // Let op: nieuws over een ander festival is nieuws, maar geen Lowlands-bevestiging.
 // Dat staat dan expliciet in de samenvatting.
-export const SEED_NEWS_VERSION = '2026.1'
+export const SEED_NEWS_VERSION = '2026.2'
 
 export const SEED_NEWS = [
+  {
+    id: 'news-2026-11-11-coachella-2027',
+    title: 'Coachella 2027: Dua Lipa, Tame Impala en SZA als headliners',
+    summary:
+      'Coachella maakt de line-up voor 9–11 en 16–18 april 2027 bekend: Dua Lipa op vrijdag, Tame Impala op zaterdag, SZA op zondag, met Madonna in de danstent en Robyn op de zaterdag. Dat is nieuws over een festival in april, geen bevestiging voor Lowlands; het laat wel zien wie er in 2027 touren.',
+    kind: 'nieuws',
+    publishedAt: '2026-11-11',
+    sourceUrl: 'https://www.billboard.com/music/music-news/coachella-2027-lineup-1236376135',
+    sourceLabel: 'Billboard, 11 november 2026',
+    edition: '2027',
+  },
+  {
+    id: 'news-2026-11-11-reading-leeds-leak',
+    title: 'Olivia Dean en Dua Lipa genoemd voor Reading & Leeds, een week na Lowlands',
+    summary:
+      'Festileaks noemt Olivia Dean het meest concrete gerucht voor Lowlands 2027: leaker Gavin Leigh Davis plaatst haar op Reading & Leeds (26–29 augustus 2027), een week na Lowlands. Dezelfde leaker noemt Dua Lipa, die ook op de Coachella-poster van 2027 staat. Geen enkel signaal uit Biddinghuizen: het blijft een gerucht.',
+    kind: 'gerucht',
+    publishedAt: '2026-11-11',
+    sourceUrl:
+      'https://festileaks.com/2026/11/geruchtenoverzicht-lowlands-2027-welke-grote-artiesten-zien-we-terug-op-de-line-up/',
+    sourceLabel: 'Festileaks, 11 november 2026',
+    edition: '2027',
+  },
+  {
+    id: 'news-2026-11-11-europese-tournees',
+    title: 'Robyn, Pitbull en Lola Young spelen rond de Lowlandsweek in Europa',
+    summary:
+      'Robyn staat op 12 augustus op Way Out West en in april op Coachella; Pitbull en Lola Young staan in de Lowlandsweek op Le Cabaret Vert en FM4 Frequency, Lola Young bovendien een week eerder op Sziget. Volgens Festileaks maakt dat hen kanshebbers voor Lowlands 2027, maar er is niets bevestigd.',
+    kind: 'gerucht',
+    publishedAt: '2026-11-11',
+    sourceUrl:
+      'https://festileaks.com/2026/11/geruchtenoverzicht-lowlands-2027-welke-grote-artiesten-zien-we-terug-op-de-line-up/',
+    sourceLabel: 'Festileaks, 11 november 2026',
+    edition: '2027',
+  },
+  {
+    id: 'news-2026-11-07-bilbao-bbk',
+    title: 'The xx, Pixies en The War On Drugs naar Bilbao BBK Live 2027',
+    summary:
+      'De eerste namen voor Bilbao BBK Live (8–10 juli 2027) zijn bekend: The xx, Pixies, The War On Drugs, Teddy Swims, alt-J, Bonobo, Amelie Lens en Jack Johnson. Het festival valt een week na Rock Werchter en Down The Rabbit Hole; The xx stond deze zomer al op beide, dus die naam valt daar af. Over Lowlands (eind augustus) zegt het niets.',
+    kind: 'nieuws',
+    publishedAt: '2026-11-07',
+    sourceUrl:
+      'https://festileaks.com/2026/11/the-xx-the-war-on-drugs-en-meer-naar-bilbao-bbk-live-2027/',
+    sourceLabel: 'Festileaks, 7 november 2026',
+    edition: '2027',
+  },
   {
     id: 'news-2026-11-04-aguilera-kanshebber',
     title: 'Christina Aguilera kanshebber voor Lowlands 2027',
