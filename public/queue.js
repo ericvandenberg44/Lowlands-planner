@@ -53,6 +53,11 @@ export function routeOp(payload) {
   return { key: `route:${id}`, type: 'route', url: '/api/route', payload }
 }
 
+// Waar je staat, per account. Eén regel: de laatste keuze telt.
+export function hereOp(here) {
+  return { key: 'here', type: 'here', url: '/api/here', payload: { here: here || '' } }
+}
+
 export function walkRemoveOp(id) {
   return { key: `walk-remove:${id}`, type: 'walk-remove', url: '/api/walks/remove', payload: { id } }
 }

@@ -2,6 +2,7 @@
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
 import {
   dropOp,
+  hereOp,
   pendingWalks,
   queueSummary,
   routeOp,
@@ -10,7 +11,7 @@ import {
   walkOp,
   walkRemoveOp,
 } from './queue.js'
-import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
+import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
@@ -563,6 +564,7 @@ function dashboardView() {
     <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
     ${nieuwsView()}
     ${liveCard()}
+    ${hereCard()}
     ${tipsCard()}
     <div class="stat-strip">
       <span><b>${favs.length}</b> Favorieten</span>
@@ -608,6 +610,37 @@ function liveCard() {
           </div>`
         : ''
     }
+  </div>`
+}
+
+// Waar sta je: bij een podium of op de camping. Eén keuze per account, zodat
+// het vertrekadvies ook bij het eerste optreden van de dag een vertrekpunt
+// heeft in plaats van "afstand onbekend".
+function hereCard() {
+  const here = (state.data.me && state.data.me.here) || ''
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const campingKnown = (state.data.routes || []).some((r) => String(r.id || '').includes('camping'))
+  let hint
+  if (here === 'camping') {
+    hint = campingKnown
+      ? 'Je staat op de camping. Het advies rekent met de afstand vanaf de camping naar het podium.'
+      : 'Je staat op de camping, maar de afstand camping → podium is nog niet bekend. Meet hem één keer en vul hem in bij de plattegrond (van… camping); daarna rekent het advies ermee.'
+  } else if (here) {
+    hint = `Je staat bij ${esc(placeName(here))}. Het advies rekent vanaf daar, ook als je nog niets hebt gezien.`
+  } else {
+    hint = 'Zet hier waar je staat, dan weet het vertrekadvies ook bij het eerste optreden van de dag waar je vandaan komt.'
+  }
+  return `<div class="card here-card" style="margin-top:12px">
+    <span class="label" style="margin-top:0">Waar sta je</span>
+    <div class="filter-row" style="gap:8px;flex-wrap:wrap">
+      <select class="field" id="here-choice">
+        <option value="">Nog niet gekozen</option>
+        ${stages.map((s) => `<option value="${esc(s.id)}"${here === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}
+        <option value="camping"${here === 'camping' ? ' selected' : ''}>Camping</option>
+      </select>
+      <button class="btn" data-act="here-save">Bewaren</button>
+    </div>
+    <p class="hint" style="margin:6px 0 0">${hint}</p>
   </div>`
 }
 
@@ -1258,9 +1291,13 @@ function currentStageAct(now) {
 
 function departureFor(next, now) {
   if (!next || !now) return null
-  const from = currentStageAct(now)
+  const act = currentStageAct(now)
+  // Sta je nog nergens (eerste optreden van de dag), dan telt de plek die je
+  // zelf hebt ingesteld: een podium of de camping.
+  const origin = originFor({ actStage: act ? act.stage_id : null, here: state.data.me && state.data.me.here })
+  const from = origin.place ? { stage_id: origin.place, here: origin.source === 'here' } : null
   const advice = departureAdvice({
-    fromStage: from ? from.stage_id : null,
+    fromStage: origin.place,
     toStage: next.stage_id,
     routes: state.data.routes,
   })
@@ -1282,7 +1319,7 @@ function nextPicked(now) {
 
 function departureWalk(dep) {
   if (dep.sameStage) return 'je hoeft niet te lopen'
-  return `${dep.travel} min lopen vanaf ${esc(stageName(dep.from.stage_id))}`
+  return `${dep.travel} min lopen vanaf ${esc(placeName(dep.from.stage_id))}`
 }
 
 // "Weg om 21:18 — 12 min lopen vanaf Alpha", of "Nu weg" als het zover is.
@@ -1291,7 +1328,7 @@ function departureWalk(dep) {
 function departureLine(dep) {
   if (!dep) return ''
   if (!dep.plan) {
-    const why = noAdviceNote(dep, esc(stageName(dep.from.stage_id)))
+    const why = noAdviceNote(dep, dep.from ? esc(placeName(dep.from.stage_id)) : '')
     return `<div class="leave-line hint">Geen vertrektijd — ${why}</div>`
   }
   const walk = departureWalk(dep)
@@ -1657,10 +1694,12 @@ function plattegrondView() {
         <select class="field" id="route-from">
           <option value="">Van…</option>
           ${stages.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}
+          <option value="camping">Camping</option>
         </select>
         <select class="field" id="route-to">
           <option value="">Naar…</option>
           ${stages.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}
+          <option value="camping">Camping</option>
         </select>
         <input class="field" id="route-meters" type="number" min="10" max="3000" step="10" inputmode="numeric" placeholder="afstand in meter" />
         <button class="btn" data-act="route-save">Bewaren</button>
@@ -1671,7 +1710,7 @@ function plattegrondView() {
           ? `<ul class="list-plain route-list">${routes
               .map(
                 (r) =>
-                  `<li><span>${esc(stageName(r.from_stage))} ↔ ${esc(stageName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b> ${routeSourceTag(r)}</li>`,
+                  `<li><span>${esc(placeName(r.from_stage))} ↔ ${esc(placeName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b> ${routeSourceTag(r)}</li>`,
               )
               .join('')}</ul>`
           : '<p class="hint">Nog geen afstanden ingevuld.</p>'
@@ -2271,6 +2310,11 @@ function replaceUi() {
 function stageName(id) {
   const stage = (state.data.stages || []).find((s) => s.id === id)
   return stage ? stage.name : id || ''
+}
+
+// De camping is geen podium maar wel een plek waar je kunt staan.
+function placeName(id) {
+  return id === 'camping' ? 'de camping' : stageName(id)
 }
 
 function ratingOf(userId, actId) {
@@ -3111,6 +3155,22 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'here-save') {
+    const raw = (document.getElementById('here-choice') || {}).value || ''
+    const here = raw === 'camping' ? 'camping' : String(raw)
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/here', { here })
+    if (res && res.error) {
+      if (!shouldRetry(res)) return toast(res.error)
+      if (state.data && state.data.me) state.data.me.here = here || null
+      enqueue(hereOp(here))
+      return toast('Geen bereik — je plek gaat mee zodra er verbinding is')
+    }
+    await fetchState(true)
+    render({ keepScroll: true })
+    toast(here === 'camping' ? 'Onthouden: je staat op de camping' : here ? `Onthouden: je staat bij ${placeName(here)}` : 'Plek gewist')
+    return
+  }
+
   if (act === 'route-save') {
     const from = (document.getElementById('route-from') || {}).value || ''
     const to = (document.getElementById('route-to') || {}).value || ''
@@ -3549,6 +3609,9 @@ function applyQueueToState() {
     state.data.walks = (state.data.walks || []).filter((w) => !w.pending).concat(pending)
   }
   for (const op of state.queue) {
+    if (op.type === 'here' && state.data.me) {
+      state.data.me.here = op.payload.here || null
+    }
     if (op.type === 'walk-remove') {
       state.data.walks = (state.data.walks || []).filter((w) => String(w.id) !== String(op.payload.id))
     }

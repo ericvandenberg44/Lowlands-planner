@@ -713,3 +713,34 @@ test('de positie van één podium herijkt met de metingen van dat podium', async
   assert.equal(remembered.positions.heineken.movedMeters, moved.data.movedMeters)
   assert.ok(!Number.isNaN(Date.parse(remembered.positions.heineken.at)), 'met een tijdstip')
 })
+
+test('waar je staat is per account, en de camping telt als plek', async () => {
+  assert.equal((await state('u1')).me.here, null, 'zonder keuze staat er niets')
+
+  const set = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'alpha' } })
+  assert.equal(set.status, 200)
+  assert.equal(set.data.here, 'alpha')
+  assert.equal((await state('u1')).me.here, 'alpha', 'de keuze wordt onthouden')
+  assert.equal((await state('u2')).me.here, null, 'de ander houdt zijn eigen plek')
+
+  const camping = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'camping' } })
+  assert.equal(camping.status, 200)
+  assert.equal((await state('u1')).me.here, 'camping', 'de camping is ook een plek')
+
+  const bad = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'mars' } })
+  assert.equal(bad.status, 404, 'een verzonnen plek bestaat niet')
+  assert.equal((await state('u1')).me.here, 'camping', 'de oude keuze blijft staan')
+
+  const clear = await call('/api/here', { user: 'u1', method: 'POST', body: { here: '' } })
+  assert.equal(clear.status, 200)
+  assert.equal((await state('u1')).me.here, null, 'je kunt de plek ook wissen')
+
+  // Vanaf de camping naar een podium is een gewone, zelf in te vullen afstand.
+  const camp = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'camping', to: 'alpha', meters: 850 } })
+  assert.equal(camp.status, 200)
+  assert.equal(camp.data.minutes, 17)
+  const row = (await state('u1')).routes.find((r) => r.id === 'alpha|camping')
+  assert.ok(row, 'de afstand camping → alpha staat bij de overstappen')
+  assert.equal(row.meters, 850)
+  assert.equal(row.source, 'zelf')
+})

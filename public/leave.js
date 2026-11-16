@@ -40,11 +40,19 @@ export function departureAdvice({ fromStage, toStage, routes }) {
   return { kind: meters === 0 ? 'same-stage' : 'walk', from: fromStage, travel: travelMinutes(meters) }
 }
 
+// Waar je vandaan komt: het optreden dat nu loopt, anders de plek die je zelf
+// hebt ingesteld. Zonder die keuze is er eerlijk gezegd geen vertrekpunt.
+export function originFor({ actStage, here }) {
+  if (actStage) return { place: actStage, source: 'act' }
+  if (here && typeof here === 'string') return { place: here, source: 'here' }
+  return { place: null, source: 'none' }
+}
+
 // Waarom er geen vertrektijd staat. Gewone taal, zonder aanname: de lezer ziet
 // meteen wat er ontbreekt (een vertrekpunt of een gemeten afstand).
 export function noAdviceNote(advice, stageLabel) {
   if (!advice || advice.travel != null) return null
-  if (advice.kind === 'unknown-start') return 'eerste optreden van de dag, afstand vanaf je camping onbekend'
+  if (advice.kind === 'unknown-start') return 'stel in waar je staat, dan weet de app waar je vandaan komt'
   return `afstand vanaf ${stageLabel} nog niet bekend`
 }
 

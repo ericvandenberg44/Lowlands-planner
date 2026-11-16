@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   dropOp,
+  hereOp,
   pendingWalks,
   queueSummary,
   routeOp,
@@ -136,4 +137,16 @@ test('nog niet verzonden wandelingen tellen meteen mee in de stand', () => {
   assert.equal(pendingWalks(null).length, 0)
   // Onbruikbare getallen worden geen verzonnen afstand.
   assert.equal(pendingWalks([{ type: 'walk', key: 'walk:x', payload: { from: 'a', to: 'b' } }])[0].meters, 0)
+})
+
+test('waar je staat is één regel in de wachtrij', () => {
+  const op = hereOp('alpha')
+  assert.equal(op.key, 'here')
+  assert.equal(op.url, '/api/here')
+  assert.equal(op.type, 'here')
+  let list = upsertOp([], op)
+  list = upsertOp(list, hereOp('camping'))
+  assert.equal(list.length, 1, 'de laatste keuze telt, niet allebei')
+  assert.equal(list[0].payload.here, 'camping')
+  assert.equal(hereOp('').payload.here, '', 'wissen kan ook')
 })

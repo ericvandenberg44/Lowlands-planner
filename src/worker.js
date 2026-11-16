@@ -36,6 +36,10 @@ const DEFAULT_EDITION = '2026'
 // Huiscode: houdt vreemde bezoekers buiten. Eenmalig per account nodig.
 const JOIN_CODE = 'biddinghuizen2027'
 
+// De camping is geen podium maar wel een plek waar je kunt staan; afstanden
+// vanaf de camping horen dus in dezelfde routes-tabel.
+const CAMPING = 'camping'
+
 // Kandidaten uit het weekrapport: nadrukkelijk GERUCHT, zonder dag of tijd.
 const SEED_ACTS = [
   {
@@ -136,6 +140,8 @@ function ensureSchema(env) {
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
       'ALTER TABLE routes ADD COLUMN source TEXT',
       'ALTER TABLE walks ADD COLUMN fingerprint TEXT',
+      // Waar iemand staat (podium of camping), per account; leeg = nog niet gekozen.
+      'ALTER TABLE users ADD COLUMN here TEXT',
     ]) {
       try {
         await env.DB.prepare(sql).run()
@@ -307,6 +313,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/state' && request.method === 'GET') return await getState(env, user)
     if (path === '/api/join' && request.method === 'POST') return await join(env, user, await body(request))
     if (path === '/api/profile' && request.method === 'POST') return await profile(env, user, await body(request))
+    if (path === '/api/here' && request.method === 'POST') return await setHere(env, user, await body(request))
     if (path === '/api/rating' && request.method === 'POST') return await rate(env, user, await body(request))
     if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
@@ -339,7 +346,7 @@ async function handleApi(request, env, url, signedIn) {
 
 async function getState(env, user) {
   await syncNewsSeed(env)
-  const me = await env.DB.prepare('SELECT id, name, last_seen_change, last_seen_alert FROM users WHERE id = ?')
+  const me = await env.DB.prepare('SELECT id, name, here, last_seen_change, last_seen_alert FROM users WHERE id = ?')
     .bind(user.sub)
     .first()
   const active = await activeEdition(env)
@@ -400,7 +407,7 @@ async function getState(env, user) {
     {
       festival,
       edition: { active, options, pendingSwitch: await pendingSwitchInfo(env, active) },
-      me: me ? { id: me.id, name: me.name, lastSeenChange: lastSeen, lastSeenAlert } : null,
+      me: me ? { id: me.id, name: me.name, here: me.here || null, lastSeenChange: lastSeen, lastSeenAlert } : null,
       users: users.results || [],
       stages: stages.results || [],
       acts: acts.results || [],
@@ -447,6 +454,24 @@ async function profile(env, user, data) {
   if (!name) return json({ error: 'Vul je naam in' }, 400)
   await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.sub).run()
   return json({ ok: true, name })
+}
+
+// Waar je staat: bij een podium of op de camping. Hiermee heeft het
+// vertrekadvies ook bij het eerste optreden van de dag een vertrekpunt, in
+// plaats van te moeten raden. Per account, want jullie staan niet altijd samen.
+async function setHere(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const raw = String(data.here == null ? '' : data.here).trim()
+  if (raw) {
+    if (raw !== CAMPING) {
+      const stage = await env.DB.prepare('SELECT id FROM stages WHERE id = ?').bind(raw).first()
+      if (!stage) return json({ error: 'Onbekende plek' }, 404)
+    }
+  }
+  await env.DB.prepare('UPDATE users SET here = ? WHERE id = ?').bind(raw || null, user.sub).run()
+  return json({ ok: true, here: raw || null })
 }
 
 async function rate(env, user, data) {
@@ -548,8 +573,15 @@ async function setRoute(env, user, data) {
   // tellen net als zelf ingevulde afstanden, maar blijven herkenbaar.
   const source = data.source === 'klok' ? 'klok' : 'zelf'
 
-  const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
-  if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
+  // De camping doet mee als plek: van daar naar een podium is ook een afstand
+  // die je zelf kunt meten, en het vertrekadvies heeft hem nodig.
+  const places = [from, to].filter((place) => place !== CAMPING)
+  const known = places.length
+    ? await env.DB.prepare(`SELECT id FROM stages WHERE id IN (${places.map(() => '?').join(', ')})`)
+        .bind(...places)
+        .all()
+    : { results: [] }
+  if ((known.results || []).length !== places.length) return json({ error: 'Onbekend podium' }, 404)
 
   const [a, b] = [from, to].sort()
   const id = `${a}|${b}`

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   departureAdvice,
+  originFor,
   leavePlan,
   noAdviceNote,
   routeMetersBetween,
@@ -70,7 +71,7 @@ test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname
 test('de uitleg zegt wat er ontbreekt in plaats van een geschatte tijd', () => {
   const routes = []
   const first = departureAdvice({ fromStage: null, toStage: 'alpha', routes })
-  assert.equal(noAdviceNote(first, 'Alpha'), 'eerste optreden van de dag, afstand vanaf je camping onbekend')
+  assert.equal(noAdviceNote(first, 'Alpha'), 'stel in waar je staat, dan weet de app waar je vandaan komt')
 
   const unknownRoute = departureAdvice({ fromStage: 'india', toStage: 'bravo', routes })
   assert.equal(noAdviceNote(unknownRoute, 'India'), 'afstand vanaf India nog niet bekend')
@@ -104,4 +105,29 @@ test('je moet weg op de starttijd min de looptijd', () => {
 
   assert.equal(leavePlan({ nowMinute: null, startMinute: 1290, travel: 12 }), null)
   assert.equal(leavePlan({ nowMinute: 1270, startMinute: 1290, travel: -3 }), null)
+})
+
+test('je vertrekpunt is het optreden dat loopt, anders de plek die je instelde', () => {
+  assert.deepEqual(originFor({ actStage: 'alpha', here: 'camping' }), { place: 'alpha', source: 'act' })
+  assert.deepEqual(originFor({ actStage: null, here: 'bravo' }), { place: 'bravo', source: 'here' })
+  assert.deepEqual(originFor({ actStage: null, here: 'camping' }), { place: 'camping', source: 'here' })
+  assert.deepEqual(originFor({ actStage: null, here: null }), { place: null, source: 'none' })
+  assert.deepEqual(originFor({}), { place: null, source: 'none' })
+})
+
+test('vanaf de camping rekent het advies met de afstand die je zelf invult', () => {
+  const routes = [
+    { id: 'alpha|camping', from_stage: 'camping', to_stage: 'alpha', minutes: 6, meters: 300, source: 'zelf' },
+  ]
+  // Eerste optreden van de dag: geen podium waar je nu staat, wel een plek.
+  const origin = originFor({ actStage: null, here: 'camping' })
+  const advice = departureAdvice({ fromStage: origin.place, toStage: 'alpha', routes })
+  assert.equal(advice.kind, 'walk')
+  assert.equal(advice.travel, 6, '300 meter vanaf de camping is 6 minuten')
+  assert.equal(noAdviceNote(advice, 'de camping'), null)
+
+  // Zonder die afstand blijft het eerlijk onbekend, met de camping als reden.
+  const unknown = departureAdvice({ fromStage: 'camping', toStage: 'bravo', routes })
+  assert.equal(unknown.kind, 'unknown-route')
+  assert.equal(noAdviceNote(unknown, 'de camping'), 'afstand vanaf de camping nog niet bekend')
 })
