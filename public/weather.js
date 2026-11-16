@@ -89,16 +89,18 @@ function number(value) {
   return Number.isFinite(n) ? n : null
 }
 
-// De grens waarop een uur als regen-uur telt: dezelfde 40% die het dagadvies
-// "kans op buien" noemt, zodat de tijdvakken en het advies dezelfde taal
-// spreken. Eronder is het "waarschijnlijk droog" en heeft een tijdvak geen zin.
-export const RAIN_WINDOW_CHANCE = 40
+// Vanaf welke kans het weerbericht van buien spreekt. Het advies zegt bij dit
+// percentage "kans op buien" en de regenuren gebruiken dezelfde grens, zodat de
+// tijdvakken en het advies elkaar nooit tegenspreken: staat er een tijdvak,
+// dan noemt het advies ook buien — en andersom. Eronder is het "waarschijnlijk
+// droog" en heeft een tijdvak geen zin.
+export const SHOWER_CHANCE = 30
 
 // Op welke uren wordt er regen verwacht? Uit de uurlijkse kansen van de
 // weerdienst zelf: aaneengesloten uren boven de grens worden één tijdvak, en
 // `peak` is de hoogste kans daarin. Een droog uur ertussen maakt er twee — de
 // app verzint geen doorlopende bui waar de cijfers een gaatje laten.
-export function rainWindows(hourly, date, chance = RAIN_WINDOW_CHANCE) {
+export function rainWindows(hourly, date, chance = SHOWER_CHANCE) {
   const times = Array.isArray(hourly && hourly.time) ? hourly.time : []
   const values = Array.isArray(hourly && hourly.precipitation_probability) ? hourly.precipitation_probability : []
   const windows = []
@@ -234,7 +236,7 @@ export function weatherAdvice(day) {
   let rainText = null
   if (rain !== null) {
     if (rain >= 60) rainText = `Regen waarschijnlijk (${Math.round(rain)}%): poncho en droge kleren mee.`
-    else if (rain >= 30) rainText = `Kans op buien (${Math.round(rain)}%): poncho in de tas.`
+    else if (rain >= SHOWER_CHANCE) rainText = `Kans op buien (${Math.round(rain)}%): poncho in de tas.`
     else rainText = `Waarschijnlijk droog (${Math.round(rain)}% neerslagkans).`
   }
 

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   FORECAST_HORIZON_DAYS,
   LOWLANDS_DAYS,
+  SHOWER_CHANCE,
   WEATHER_PLACE,
   beaufort,
   daysBetween,
@@ -138,9 +139,10 @@ test('regenuren worden tijdvakken, met de hoogste kans erbij', () => {
     time: Array.from({ length: 10 }, (_, index) => `2027-08-21T${String(12 + index).padStart(2, '0')}:00`),
     precipitation_probability: [10, 45, 60, 65, 30, 55, 50, 20, 80, 0],
   }
+  // De 30% om 16:00 telt mee (zie de grens hieronder), de 20% om 19:00 niet:
+  // daar ligt de splitsing.
   assert.deepEqual(rainWindows(hourly, '2027-08-21'), [
-    { from: '13:00', to: '16:00', peak: 65 },
-    { from: '17:00', to: '19:00', peak: 55 },
+    { from: '13:00', to: '19:00', peak: 65 },
     { from: '20:00', to: '21:00', peak: 80 },
   ])
   assert.deepEqual(
@@ -158,6 +160,15 @@ test('regenuren worden tijdvakken, met de hoogste kans erbij', () => {
     [{ from: '23:00', to: '00:00', peak: 70 }],
     'het laatste uur loopt tot middernacht',
   )
+})
+
+test('regenuren en het regenadvies spreken vanaf dezelfde grens', () => {
+  assert.equal(SHOWER_CHANCE, 30)
+  const at = (chance) => ({ time: ['2027-08-21T14:00'], precipitation_probability: [chance] })
+  assert.deepEqual(rainWindows(at(29), '2027-08-21'), [], 'onder de grens geen tijdvak')
+  assert.deepEqual(rainWindows(at(30), '2027-08-21'), [{ from: '14:00', to: '15:00', peak: 30 }])
+  assert.match(weatherAdvice({ rainChance: 29 }).rain, /Waarschijnlijk droog/)
+  assert.match(weatherAdvice({ rainChance: 30 }).rain, /Kans op buien/, 'precies op de grens zegt het advies hetzelfde')
 })
 
 test('het advies volgt vaste regels: zonnebrand, kleding, regen en wind', () => {
