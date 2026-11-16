@@ -398,6 +398,25 @@ async function getState(env, user) {
   const news = await env.DB.prepare(
     'SELECT * FROM news ORDER BY COALESCE(published_at, substr(created_at, 1, 10)) DESC, created_at DESC, title',
   ).all()
+  // Een bericht over een editie die al geweest is hoort niet in de planning,
+  // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12 over
+  // Lowlands 2026 noemen vaak geen jaartal in de titel. De officiële
+  // verkoopdatum komt uit precies deze lijst, dus geen twee definities van
+  // "wat er in de app staat".
+  const visibleNews = (news.results || [])
+    .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
+    .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
+
+  // De kaart springt van GESCHAT naar BEVESTIGD op het moment dat hier een
+  // datum uit het officiële bericht komt. Die bel zet de planner hier, vóór de
+  // meldingen gelezen worden, zodat hij meteen in deze stand staat — één query
+  // in plaats van lezen, schrijven en opnieuw lezen.
+  const sale = officialSaleFromNews(visibleNews)
+  await alertSaleConfirmed(env, sale)
+  // De directe link naar de verkoop: een Ticketmaster-event van deze editie als
+  // dat er is, anders de ticketpagina uit het officiële bericht. Nooit een
+  // zelfgemaakte URL, dus leeg als geen van beide er is.
+  const ticketUrl = ticketSaleUrl(visibleNews)
   const alerts = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
   const lastSeenAlert = me ? Number(me.last_seen_alert || 0) : 0
   const choices = await env.DB.prepare('SELECT * FROM choices').all()
@@ -444,27 +463,6 @@ async function getState(env, user) {
     })
   }
 
-  // Een bericht over een editie die al geweest is hoort niet in de planning,
-  // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12 over
-  // Lowlands 2026 noemen vaak geen jaartal in de titel. De officiële
-  // verkoopdatum komt uit precies deze lijst, dus geen twee definities van
-  // "wat er in de app staat".
-  const visibleNews = (news.results || [])
-    .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
-    .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
-
-  // De kaart springt van GESCHAT naar BEVESTIGD op het moment dat hier een
-  // datum uit het officiële bericht komt. Dan belt de planner één keer, en die
-  // bel hoort meteen in deze stand te staan: de lijst hierboven is al gelezen.
-  const sale = officialSaleFromNews(visibleNews)
-  // De directe link naar de verkoop: een Ticketmaster-event van deze editie als
-  // dat er is, anders de ticketpagina uit het officiële bericht. Nooit een
-  // zelfgemaakte URL, dus leeg als geen van beide er is.
-  const ticketUrl = ticketSaleUrl(visibleNews)
-  let alertRows = alerts
-  if (await alertSaleConfirmed(env, sale)) {
-    alertRows = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
-  }
 
   return json(
     {
@@ -501,7 +499,7 @@ async function getState(env, user) {
       // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
       sale,
       ticketUrl,
-      newsAlerts: (alertRows.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
+      newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
       // De tent: één punt voor jullie samen, of null als hij nog niet is vastgelegd.
       tent,
@@ -518,18 +516,17 @@ async function getState(env, user) {
 // volgende stand of verversing stil blijft. Heeft dat bericht al een bel (omdat
 // het ook als kaartverkoopnieuws binnenkwam), dan komt er geen tweede.
 async function alertSaleConfirmed(env, sale) {
-  if (!sale || !sale.date) return false
-  if (await setting(env, 'sale_confirmed_alert')) return false
-  const row = await env.DB.prepare('SELECT id FROM news WHERE source_url = ?').bind(String(sale.link || '')).first()
-  if (!row) return false
-  const inserted = await env.DB.prepare(
+  if (!sale || !sale.date || !sale.link) return
+  if (await setting(env, 'sale_confirmed_alert')) return
+  const row = await env.DB.prepare('SELECT id FROM news WHERE source_url = ?').bind(sale.link).first()
+  if (!row) return
+  await env.DB.prepare(
     `INSERT INTO news_alerts (news_id, user_id, created_at)
      SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM news_alerts WHERE news_id = ? AND user_id = ?)`,
   )
     .bind(row.id, PLANNER_ALERT_USER, now(), row.id, PLANNER_ALERT_USER)
     .run()
   await setSetting(env, 'sale_confirmed_alert', String(row.id))
-  return Number((inserted.meta && inserted.meta.changes) || 0) > 0
 }
 
 async function join(env, user, data) {
