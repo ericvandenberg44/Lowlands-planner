@@ -79,6 +79,11 @@ test('de app opent in de oefenstand met de volledige line-up van 2026', async ()
   const late = data.acts.find((a) => a.id === 'll26-d3-lorde')
   assert.equal(late.end_min, 23 * 60)
   assert.equal(data.edition.pendingSwitch, null)
+
+  // De editie-keuze telt bevestigd en gerucht apart, net als de rest van de app.
+  const options2026 = data.edition.options.find((o) => o.id === '2026')
+  assert.equal(options2026.confirmed, data.acts.filter((a) => !a.cancelled).length)
+  assert.equal(options2026.rumors, 0, 'in de oefenstand zitten geen geruchten')
 })
 
 test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning', async () => {
@@ -93,6 +98,11 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
     data.edition.options.map((o) => o.id),
     ['2026', '2027'],
   )
+
+  const options2027 = data.edition.options.find((o) => o.id === '2027')
+  assert.equal(options2027.confirmed, 0, 'nog geen artiest bevestigd voor 2027')
+  assert.equal(options2027.rumors, 4, 'de vier kandidaten staan als gerucht geteld')
+  assert.equal(options2027.acts, 4)
 })
 
 test('beoordelen werkt en is idempotent', async () => {

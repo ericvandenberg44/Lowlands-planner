@@ -1680,7 +1680,9 @@ function instellingenView() {
             (o) =>
               `<button class="chip ${state.data.edition.active === o.id ? 'active' : ''}" data-act="switch-edition" data-edition="${esc(
                 o.id,
-              )}">${esc(o.name)} <span class="sub">${o.acts}</span></button>`,
+              )}">${esc(o.name)} <span class="sub">${o.confirmed} bevestigd · ${o.rumors} gerucht${
+                Number(o.rumors) === 1 ? '' : 'en'
+              }</span></button>`,
           )
           .join('')}
       </div>

@@ -341,19 +341,26 @@ async function getState(env, user) {
 
   const options = []
   for (const edition of Object.values(EDITIONS)) {
+    // Zelfde grens als in de app: gerucht en speculatie tellen apart, al het
+    // andere (ook zonder dag of tijd) is bevestigd.
     const counts = await env.DB.prepare(
-      `SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'confirmed' AND day IS NOT NULL AND cancelled = 0 THEN 1 ELSE 0 END) AS confirmed
+      `SELECT
+         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) IN ('rumor', 'rumour', 'speculation', 'gerucht', 'speculatie') THEN 1 ELSE 0 END) AS rumors,
+         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) NOT IN ('rumor', 'rumour', 'speculation', 'gerucht', 'speculatie') THEN 1 ELSE 0 END) AS confirmed
        FROM acts WHERE edition = ?`,
     )
       .bind(edition.edition)
       .first()
+    const confirmedCount = Number((counts && counts.confirmed) || 0)
+    const rumorCount = Number((counts && counts.rumors) || 0)
     options.push({
       id: edition.edition,
       name: edition.name,
       startDate: edition.startDate,
       endDate: edition.endDate,
-      acts: Number((counts && counts.n) || 0),
-      confirmed: Number((counts && counts.confirmed) || 0),
+      acts: confirmedCount + rumorCount,
+      confirmed: confirmedCount,
+      rumors: rumorCount,
     })
   }
 
