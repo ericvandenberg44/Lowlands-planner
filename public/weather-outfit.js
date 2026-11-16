@@ -23,6 +23,8 @@ const BOOTS = '#20262f'
 const TRAINERS = '#f1efe9'
 const DARK = '#151a22'
 const MUD = '#5a4227'
+// De inktlijn van de tekening: alles krijgt een zwarte rand, zoals in een strip.
+const INK = '#1b1b24'
 
 function num(value) {
   return value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
@@ -107,127 +109,163 @@ function person(kind, plan, colors) {
   // andere kleding. Daarom kiest elke figuur zijn eigen bovenstuk.
   const dress = Boolean(plan.dress && woman)
   const cx = 45
-  const headY = 30
-  const headR = woman ? 10.5 : 11
-  const hipY = 96
+  const headY = 42
+  const headR = woman ? 15.5 : 16
+  const hipY = 116
   const ankleY = 158
+  // De regenjas valt over de heupen; de rest van de kleding stopt bij de heup.
+  const hemY = plan.raincoat ? 126 : 120
   const coat = woman ? colors.herCoat : colors.hisCoat
   const top = plan.raincoat ? coat : plan.hoodie ? HOODIE : dress ? DRESS : plan.tee ? TEE : '#7d879c'
-  const sleeve = plan.raincoat || plan.hoodie
+  const hair = woman ? HAIR_HER : HAIR_HIM
   const parts = []
 
-  // Haar: bij haar eerst de lange lokken achter het hoofd, daarna het gezicht.
+  // Alles krijgt een zwarte lijn en een platte kleur: dat is de tekenstijl. Wat
+  // de figuren aan hebben komt nog steeds uit het plan.
+  const stroke = `stroke="${INK}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"`
+  const thin = `fill="none" stroke="${INK}" stroke-width="1.4" stroke-linecap="round"`
+  // Een arm of been: eerst een dikkere inktlijn, dan de kleur eroverheen, zodat
+  // het ledemaat één zwarte omtrek heeft zoals in een strip.
+  const limb = (d, color, width) =>
+    `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${width + 3.6}" stroke-linecap="round"/>` +
+    `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`
+
+  // Schaduw op de grond, zodat de figuren staan en niet zweven.
+  parts.push(`<ellipse cx="${cx}" cy="175" rx="27" ry="4.5" fill="#000" opacity="0.12"/>`)
+
+  // Haar achter het hoofd: bij haar de lange lokken naast de schouders.
   if (woman) {
     parts.push(
-      `<path d="M${cx - 16} ${headY} Q${cx - 16} ${headY - 18} ${cx} ${headY - 18} Q${cx + 16} ${headY - 18} ${cx + 16} ${headY} L${cx + 21} ${headY + 40} Q${cx + 10} ${headY + 46} ${cx} ${headY + 40} L${cx - 21} ${headY + 40} Z" fill="${HAIR_HER}"/>`,
+      `<path d="M${cx - 20} 40 Q${cx - 24} 14 ${cx} 14 Q${cx + 24} 14 ${cx + 20} 40 L${cx + 24} 100 Q${cx + 15} 106 ${cx + 9} 99 L${cx + 11} 46 Q${cx} 41 ${cx - 11} 46 L${cx - 9} 99 Q${cx - 15} 106 ${cx - 24} 100 Z" fill="${hair}" ${stroke}/>`,
     )
   }
 
-  // Benen: huid, en daarover de broek of de korte broek.
-  parts.push(
-    `<path d="M${cx - 8} ${hipY} L${cx - 9} ${ankleY}" stroke="${SKIN}" stroke-width="12" stroke-linecap="round" fill="none"/>`,
-    `<path d="M${cx + 8} ${hipY} L${cx + 9} ${ankleY}" stroke="${SKIN}" stroke-width="12" stroke-linecap="round" fill="none"/>`,
-  )
-  if (plan.longTrousers) {
-    parts.push(
-      `<path d="M${cx - 8} ${hipY} L${cx - 9} ${ankleY - 4}" stroke="${TROUSERS}" stroke-width="13" stroke-linecap="round" fill="none"/>`,
-      `<path d="M${cx + 8} ${hipY} L${cx + 9} ${ankleY - 4}" stroke="${TROUSERS}" stroke-width="13" stroke-linecap="round" fill="none"/>`,
-    )
-  } else if (plan.shorts && !woman) {
-    parts.push(
-      `<path d="M${cx - 8} ${hipY} L${cx - 8.5} ${hipY + 26}" stroke="${SHORTS}" stroke-width="14" stroke-linecap="round" fill="none"/>`,
-      `<path d="M${cx + 8} ${hipY} L${cx + 8.5} ${hipY + 26}" stroke="${SHORTS}" stroke-width="14" stroke-linecap="round" fill="none"/>`,
-    )
-  }
-
-  // Schoenen: sportschoenen of waterdichte laarzen.
-  if (plan.boots) {
-    parts.push(
-      `<rect x="${cx - 17}" y="${ankleY - 4}" width="15" height="16" rx="4" fill="${BOOTS}"/>`,
-      `<rect x="${cx + 2}" y="${ankleY - 4}" width="15" height="16" rx="4" fill="${BOOTS}"/>`,
-      `<rect x="${cx - 18}" y="${ankleY + 9}" width="17" height="4" rx="2" fill="${DARK}"/>`,
-      `<rect x="${cx + 1}" y="${ankleY + 9}" width="17" height="4" rx="2" fill="${DARK}"/>`,
-    )
-  } else {
-    parts.push(
-      `<rect x="${cx - 17}" y="${ankleY + 1}" width="16" height="9" rx="4.5" fill="${TRAINERS}"/>`,
-      `<rect x="${cx + 1}" y="${ankleY + 1}" width="16" height="9" rx="4.5" fill="${TRAINERS}"/>`,
-    )
-  }
-
-  // Lijf: jurk, hoody of regenjas — de regenjas valt tot over de heupen.
-  const hem = plan.raincoat ? 118 : 100
-  if (dress) {
-    parts.push(
-      `<path d="M${cx - 15} 92 L${cx + 15} 92 L${cx + 21} 126 Q${cx} 134 ${cx - 21} 126 Z" fill="${DRESS}"/>`,
-    )
-  }
-  parts.push(
-    `<path d="M${cx - 17} 50 Q${cx - 17} 43 ${cx - 10} 43 L${cx + 10} 43 Q${cx + 17} 43 ${cx + 17} 50 L${cx + 16} ${hem} Q${cx + 15} ${hem + 4} ${cx + 9} ${hem + 4} L${cx - 9} ${hem + 4} Q${cx - 15} ${hem + 4} ${cx - 16} ${hem} Z" fill="${top}"/>`,
-  )
-
-  // Capuchon of kraag.
+  // Capuchon of hoody-muts: achter het hoofd, zodat het hoofd erin valt.
   if (plan.raincoat) {
     parts.push(
-      `<path d="M${cx - 16} 40 Q${cx - 16} 8 ${cx} 6 Q${cx + 16} 8 ${cx + 16} 40 Q${cx + 15} 46 ${cx + 10} 44 L${cx - 10} 44 Q${cx - 15} 46 ${cx - 16} 40 Z" fill="${top}"/>`,
+      `<path d="M${cx - 19} 48 Q${cx - 22} 14 ${cx} 14 Q${cx + 22} 14 ${cx + 19} 48 Q${cx + 17} 57 ${cx + 9} 53 L${cx - 9} 53 Q${cx - 17} 57 ${cx - 19} 48 Z" fill="${top}" ${stroke}/>`,
     )
   } else if (plan.hoodie) {
     parts.push(
-      `<path d="M${cx - 14} 48 Q${cx} 32 ${cx + 14} 48 Q${cx} 56 ${cx - 14} 48 Z" fill="${HOODIE}"/>`,
-      `<path d="M${cx - 4} 50 L${cx - 4} 60 M${cx + 4} 50 L${cx + 4} 60" stroke="#e9ecf5" stroke-width="1.6" stroke-linecap="round"/>`,
+      `<path d="M${cx - 17} 52 Q${cx - 19} 28 ${cx} 28 Q${cx + 19} 28 ${cx + 17} 52 Q${cx + 11} 57 ${cx + 6} 53 L${cx - 6} 53 Q${cx - 11} 57 ${cx - 17} 52 Z" fill="${HOODIE}" ${stroke}/>`,
     )
   }
 
-  // Gezicht.
-  parts.push(`<circle cx="${cx}" cy="${headY}" r="${headR}" fill="${SKIN}"/>`)
-  if (woman) {
-    parts.push(`<path d="M${cx - 11} ${headY - 4} Q${cx - 6} ${headY - 13} ${cx + 2} ${headY - 9} Q${cx - 4} ${headY - 7} ${cx - 8} ${headY - 1} Z" fill="${HAIR_HER}"/>`)
+  // Benen: huid, met de broek eroverheen.
+  const leftFoot = cx - 9
+  const rightFoot = cx + 9
+  parts.push(limb(`M${cx - 7} ${hipY} L${leftFoot} ${ankleY - 6}`, SKIN, 11))
+  parts.push(limb(`M${cx + 7} ${hipY} L${rightFoot} ${ankleY - 6}`, SKIN, 11))
+  if (plan.longTrousers) {
+    parts.push(limb(`M${cx - 7} ${hipY - 2} L${leftFoot} ${ankleY - 8}`, TROUSERS, 12))
+    parts.push(limb(`M${cx + 7} ${hipY - 2} L${rightFoot} ${ankleY - 8}`, TROUSERS, 12))
+  } else if (plan.shorts && !woman) {
+    parts.push(limb(`M${cx - 7} ${hipY} L${cx - 8} ${hipY + 26}`, SHORTS, 13))
+    parts.push(limb(`M${cx + 7} ${hipY} L${cx + 8} ${hipY + 26}`, SHORTS, 13))
+  }
+
+  // Schoenen: sportschoenen of waterdichte laarzen, met teen en zool.
+  const shoe = (fx, boot) =>
+    boot
+      ? `<path class="boot" d="M${fx - 7} ${ankleY - 16} L${fx + 5} ${ankleY - 16} L${fx + 5} ${ankleY + 7} Q${fx + 5} ${ankleY + 12} ${fx - 2} ${ankleY + 12} L${fx - 7} ${ankleY + 12} Z" fill="${BOOTS}" ${stroke}/>` +
+        `<path d="M${fx - 9} ${ankleY + 8} L${fx + 7} ${ankleY + 8}" ${thin}/>`
+      : `<path class="trainer" d="M${fx - 7} ${ankleY - 2} L${fx + 3} ${ankleY - 2} Q${fx + 10} ${ankleY} ${fx + 10} ${ankleY + 7} Q${fx + 10} ${ankleY + 12} ${fx + 4} ${ankleY + 12} L${fx - 7} ${ankleY + 12} Q${fx - 9} ${ankleY + 12} ${fx - 9} ${ankleY + 7} Z" fill="${TRAINERS}" ${stroke}/>` +
+        `<path d="M${fx - 9} ${ankleY + 8} L${fx + 9} ${ankleY + 8}" ${thin}/>`
+  parts.push(shoe(leftFoot, plan.boots), shoe(rightFoot, plan.boots))
+
+  // Lijf. De jurk heeft een eigen silhouet met een zoom; de rest is een hemd of
+  // jas van schouder tot heup.
+  if (dress) {
+    parts.push(
+      `<path d="M${cx - 12} 61 L${cx + 12} 61 L${cx + 13} 90 L${cx + 21} 122 Q${cx} 131 ${cx - 21} 122 L${cx - 13} 90 Z" fill="${DRESS}" ${stroke}/>`,
+      `<path d="M${cx - 13} 90 Q${cx} 95 ${cx + 13} 90" ${thin}/>`,
+    )
   } else {
     parts.push(
-      `<path d="M${cx - 11} ${headY - 2} Q${cx - 11} ${headY - 12} ${cx} ${headY - 12} Q${cx + 11} ${headY - 12} ${cx + 11} ${headY - 2} Z" fill="${HAIR_HIM}"/>`,
+      `<path d="M${cx - 16} 68 Q${cx - 16} 60 ${cx - 8} 60 L${cx + 8} 60 Q${cx + 16} 60 ${cx + 16} 68 L${cx + 15} ${hemY} Q${cx + 15} ${hemY + 5} ${cx + 7} ${hemY + 5} L${cx - 7} ${hemY + 5} Q${cx - 15} ${hemY + 5} ${cx - 15} ${hemY} Z" fill="${top}" ${stroke}/>`,
     )
   }
-
-  // Armen en handen, met lange mouwen over het bovenste stuk.
-  const hand = { left: [cx - 24, 92], right: [cx + 24, 92] }
-  parts.push(
-    `<path d="M${cx - 14} 52 L${hand.left[0]} ${hand.left[1]}" stroke="${SKIN}" stroke-width="8" stroke-linecap="round" fill="none"/>`,
-    `<path d="M${cx + 14} 52 L${hand.right[0]} ${hand.right[1]}" stroke="${SKIN}" stroke-width="8" stroke-linecap="round" fill="none"/>`,
-  )
-  if (sleeve || plan.tee) {
-    const end = sleeve ? [cx - 22, 84] : [cx - 19, 67]
-    const endR = sleeve ? [cx + 22, 84] : [cx + 19, 67]
+  if (plan.raincoat) {
+    // Knopen en een ceintuur: een regenjas, geen hemd.
     parts.push(
-      `<path d="M${cx - 14} 52 L${end[0]} ${end[1]}" stroke="${top}" stroke-width="10" stroke-linecap="round" fill="none"/>`,
-      `<path d="M${cx + 14} 52 L${endR[0]} ${endR[1]}" stroke="${top}" stroke-width="10" stroke-linecap="round" fill="none"/>`,
+      `<circle cx="${cx}" cy="86" r="1.7" fill="${INK}"/>`,
+      `<circle cx="${cx}" cy="98" r="1.7" fill="${INK}"/>`,
+      `<path d="M${cx - 15} 106 Q${cx} 110 ${cx + 15} 106" ${thin}/>`,
+    )
+  } else if (plan.hoodie) {
+    parts.push(
+      `<path d="M${cx - 4} 62 L${cx - 4} 72 M${cx + 4} 62 L${cx + 4} 72" fill="none" stroke="#eef1f8" stroke-width="1.8" stroke-linecap="round"/>`,
     )
   }
+
+  // Armen: bloot bij het jurkje, met een mouw over het bovenste stuk.
+  const arms = [
+    { sx: cx - 15, sy: 72, ex: cx - 24, ey: 96, hx: cx - 28, hy: 112, ix: -1 },
+    { sx: cx + 15, sy: 72, ex: cx + 24, ey: 96, hx: cx + 28, hy: 112, ix: 1 },
+  ]
+  for (const arm of arms) {
+    parts.push(limb(`M${arm.sx} ${arm.sy} Q${arm.ex} ${arm.ey} ${arm.hx} ${arm.hy}`, SKIN, 8))
+  }
+  if (!dress) {
+    for (const arm of arms) {
+      parts.push(
+        limb(`M${arm.sx} ${arm.sy} Q${arm.sx + arm.ix * 6} ${arm.sy + 10} ${arm.sx + arm.ix * 9} ${arm.sy + 20}`, top, 10),
+      )
+    }
+  }
+  for (const arm of arms) {
+    parts.push(`<circle cx="${arm.hx}" cy="${arm.hy}" r="4.6" fill="${SKIN}" ${stroke}/>`)
+  }
+
+  // Nek en hoofd, met oren aan de zijkant.
+  parts.push(`<path d="M${cx - 5} 52 L${cx + 5} 52 L${cx + 5} 62 L${cx - 5} 62 Z" fill="${SKIN}" ${stroke}/>`)
   parts.push(
-    `<circle cx="${hand.left[0]}" cy="${hand.left[1]}" r="4" fill="${SKIN}"/>`,
-    `<circle cx="${hand.right[0]}" cy="${hand.right[1]}" r="4" fill="${SKIN}"/>`,
+    `<circle cx="${cx - headR - 0.5}" cy="${headY + 3}" r="3.4" fill="${SKIN}" ${stroke}/>`,
+    `<circle cx="${cx + headR + 0.5}" cy="${headY + 3}" r="3.4" fill="${SKIN}" ${stroke}/>`,
+    `<circle cx="${cx}" cy="${headY}" r="${headR}" fill="${SKIN}" ${stroke}/>`,
   )
 
-  // Ogen en een mond, behalve achter een zonnebril.
+  // Gezicht: grote stripogen, wenkbrauwen, neus en een mond. Achter een
+  // zonnebril tekenen we geen ogen, want die zie je dan niet.
   if (!plan.sunglasses) {
     parts.push(
-      `<circle cx="${cx - 4}" cy="${headY - 1}" r="1.4" fill="${DARK}"/>`,
-      `<circle cx="${cx + 4}" cy="${headY - 1}" r="1.4" fill="${DARK}"/>`,
-      `<path d="M${cx - 3.5} ${headY + 4.5} Q${cx} ${headY + 7.5} ${cx + 3.5} ${headY + 4.5}" stroke="${DARK}" stroke-width="1.2" fill="none" stroke-linecap="round"/>`,
+      `<ellipse cx="${cx - 5.5}" cy="${headY + 1}" rx="4.8" ry="5.4" fill="#ffffff" ${stroke}/>`,
+      `<ellipse cx="${cx + 5.5}" cy="${headY + 1}" rx="4.8" ry="5.4" fill="#ffffff" ${stroke}/>`,
+      `<circle cx="${cx - 5}" cy="${headY + 1.8}" r="2.2" fill="${INK}"/>`,
+      `<circle cx="${cx + 6}" cy="${headY + 1.8}" r="2.2" fill="${INK}"/>`,
+      `<path d="M${cx - 9} ${headY - 6} Q${cx - 5.5} ${headY - 8.5} ${cx - 2} ${headY - 6}" ${thin}/>`,
+      `<path d="M${cx + 2} ${headY - 6} Q${cx + 5.5} ${headY - 8.5} ${cx + 9} ${headY - 6}" ${thin}/>`,
+      `<path d="M${cx} ${headY + 5} Q${cx + 2.6} ${headY + 7} ${cx + 0.6} ${headY + 8}" ${thin}/>`,
+      `<path d="M${cx - 4} ${headY + 10} Q${cx} ${headY + 13} ${cx + 4} ${headY + 10}" fill="none" stroke="${INK}" stroke-width="1.6" stroke-linecap="round"/>`,
     )
   }
+
+  // Het haar valt over het voorhoofd, boven de ogen.
+  parts.push(
+    woman
+      ? `<path d="M${cx - 14} 40 Q${cx - 16} 25 ${cx - 1} 25 Q${cx + 13} 25 ${cx + 14} 38 Q${cx + 7} 29 ${cx - 2} 32 Q${cx - 8} 34 ${cx - 12} 42 Z" fill="${hair}" ${stroke}/>`
+      : `<path d="M${cx - 14} 39 Q${cx - 16} 24 ${cx} 24 Q${cx + 13} 24 ${cx + 14} 37 Q${cx + 8} 28 ${cx + 1} 30 Q${cx - 4} 31 ${cx - 6} 35 Q${cx - 11} 32 ${cx - 14} 39 Z" fill="${hair}" ${stroke}/>`,
+  )
 
   // Zonnebril en petje.
   if (plan.sunglasses) {
     parts.push(
-      `<rect x="${cx - 10}" y="${headY - 3}" width="20" height="6" rx="3" fill="${DARK}"/>`,
-      `<rect x="${cx - 8}" y="${headY - 2}" width="7" height="4" rx="2" fill="#3d4a63"/>`,
-      `<rect x="${cx + 1}" y="${headY - 2}" width="7" height="4" rx="2" fill="#3d4a63"/>`,
+      `<rect x="${cx - 12}" y="${headY - 4}" width="24" height="9.5" rx="4.5" fill="${DARK}" stroke="${INK}" stroke-width="1.6"/>`,
+      `<rect x="${cx - 9}" y="${headY - 2}" width="7" height="4" rx="2" fill="#3d4a63"/>`,
+      `<rect x="${cx + 2}" y="${headY - 2}" width="7" height="4" rx="2" fill="#3d4a63"/>`,
     )
   }
   if (plan.cap) {
     parts.push(
-      `<path d="M${cx - 12} ${headY - 5} Q${cx} ${headY - 20} ${cx + 12} ${headY - 5} Z" fill="#2f6f6a"/>`,
-      `<path d="M${cx - 14} ${headY - 5} Q${cx - 2} ${headY - 2} ${cx + 14} ${headY - 5} Q${cx + 2} ${headY - 1} ${cx - 14} ${headY - 5} Z" fill="#255956"/>`,
+      `<path d="M${cx - 15} ${headY - 7} Q${cx - 15} ${headY - 26} ${cx} ${headY - 26} Q${cx + 15} ${headY - 26} ${cx + 15} ${headY - 7} Z" fill="#2f6f6a" ${stroke}/>`,
+      `<path d="M${cx - 20} ${headY - 7} Q${cx - 4} ${headY - 1} ${cx + 15} ${headY - 7} Q${cx - 2} ${headY + 1} ${cx - 20} ${headY - 7} Z" fill="#255956" ${stroke}/>`,
+    )
+  }
+
+  // De capuchon zit om het hoofd: een rand boven de ogen, zoals in een strip.
+  if (plan.raincoat) {
+    parts.push(
+      `<path d="M${cx - 15} 34 Q${cx - 17} 17 ${cx} 17 Q${cx + 17} 17 ${cx + 15} 34" fill="none" stroke="${INK}" stroke-width="1.6" stroke-linecap="round"/>`,
     )
   }
 
@@ -245,7 +283,7 @@ function person(kind, plan, colors) {
           [cx + 5, ankleY + 7, 2.6, 1.6],
         ]
     if (plan.longTrousers) spots.push([cx - 7, 132, 3.4, 4.4], [cx + 8, 142, 2.8, 3.6])
-    if (plan.raincoat) spots.push([cx - 6, hem - 4, 3.2, 3.8], [cx + 9, hem - 8, 2.6, 3])
+    if (plan.raincoat) spots.push([cx - 6, hemY - 4, 3.2, 3.8], [cx + 9, hemY - 8, 2.6, 3])
     // Bij een korte broek blijft de modder bij de schoenen en de zoom van de jas:
     // geen spikkels op blote benen.
     for (const [x, y, rx, ry] of spots) {
@@ -259,7 +297,11 @@ function person(kind, plan, colors) {
 export function outfitSvg(plan) {
   const colors = { hisCoat: RAINCOAT_HIM, herCoat: RAINCOAT_HER }
   const label = `${HIM} en ${HER} in kleding voor dit weer: ${plan.him.join(', ')}; ${plan.her.join(', ')}`
+  // Een wit stripvlak met een zwarte rand: op de donkere kaart zouden zwarte
+  // lijnen anders wegvallen, en dan is het geen klare lijn meer.
   return `<svg viewBox="0 0 260 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${label.replace(/"/g, '&quot;')}">
+    <rect x="1.5" y="1.5" width="257" height="197" rx="12" fill="#fdfaf2" stroke="${INK}" stroke-width="2"/>
+    <path d="M16 175 H244" stroke="${INK}" stroke-width="1.2" opacity="0.3" stroke-linecap="round"/>
     <g transform="translate(15,0)">${person('man', plan, colors)}</g>
     <g transform="translate(145,0)">${person('woman', plan, colors)}</g>
   </svg>`
