@@ -6,7 +6,7 @@ Gedeelde festivalplanner voor Eric en Guusje. Installeerbaar op iPhone en Androi
 
 De app opent standaard in **Lowlands 2026** en is dan gevuld met de volledige programmering van 21–23 augustus 2026: 159 acts over de podia van dat jaar, met dag, podium en aanvangstijd. Zo kunnen jullie beoordelen, het blokkenschema en de clashes al oefenen voordat er één naam voor 2027 bekend is. Beoordelingen, notities en keuzes hangen aan de act, dus wat je in 2026 doet blijft staan.
 
-In **Instellingen → Editie** wissel je tussen 2026 en 2027. De 2027-stand begint met de vier gerucht-kandidaten uit het weekrapport, zonder dag of tijd.
+In **Instellingen → Editie** wissel je tussen 2026 en 2027. De 2027-stand begint met tien kandidaten, zonder dag of tijd: vier **gerucht**-namen uit het weekrapport (media meldden ze in verband met Lowlands) en zes **speculatie**-namen uit het [Festileaks-topic over Lowlands 2027](https://forum.festileaks.com/threads/lowlands-2027.4338/), waar een nieuw album of een tour het enige haakje is. Beide soorten staan in de app onder **niet bevestigd**, met de bron erbij; de app maakt van een forumwens nooit een bevestiging.
 
 Zodra er een **bevestigde** act voor 2027 in de app staat (via de import, of doordat ik die erin zet), verschijnt bij beide accounts een waarschuwing met de vraag of 2026 afgesloten kan worden en 2027 mag beginnen. "Nog even bij 2026 blijven" verbergt de vraag; hij komt terug zodra er méér namen zijn.
 

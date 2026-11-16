@@ -67,7 +67,13 @@ const JOIN_CODE = 'biddinghuizen2027'
 // waar je kunt staan; hun afstanden horen in dezelfde routes-tabel.
 // Zie public/places.js: de app gebruikt dezelfde ids en namen.
 
-// Kandidaten uit het weekrapport: nadrukkelijk GERUCHT, zonder dag of tijd.
+// Kandidaten voor 2027, zonder dag of tijd. De vier uit het weekrapport zijn een
+// GERUCHT (media meldden ze in verband met Lowlands); de zes daaronder zijn
+// SPECULATIE uit het Festileaks-topic over Lowlands 2027, waar fans namen noemen
+// omdat er een nieuw album of een tour aankomt. Allemaal nadrukkelijk niet
+// bevestigd — de app verzint er geen dag, tijd of podium bij.
+const FORUM_2027 = 'https://forum.festileaks.com/threads/lowlands-2027.4338/'
+
 const SEED_ACTS = [
   {
     id: 'rumor-aguilera',
@@ -101,6 +107,14 @@ const SEED_ACTS = [
     status: 'rumor',
     source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
   },
+  // Speculatie uit het forum: een nieuw album of een tour is het haakje, geen
+  // bevestiging. Daarom 'speculation' en niet 'rumor'.
+  { id: 'spec-bicep', name: 'BICEP', genre: 'elektronisch', country: 'Verenigd Koninkrijk', status: 'speculation', source: FORUM_2027 },
+  { id: 'spec-opposites', name: 'The Opposites', genre: 'nederhop', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
+  { id: 'spec-warondrugs', name: 'The War on Drugs', genre: 'indie rock', country: 'VS', status: 'speculation', source: FORUM_2027 },
+  { id: 'spec-froukje', name: 'Froukje', genre: 'nederpop', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
+  { id: 'spec-destaat', name: 'De Staat', genre: 'rock', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
+  { id: 'spec-nothingbutthieves', name: 'Nothing But Thieves', genre: 'rock', country: 'Verenigd Koninkrijk', status: 'speculation', source: FORUM_2027 },
 ]
 
 let auth
@@ -273,16 +287,15 @@ function ensureSchema(env) {
       await setSetting(env, 'seed_routes_version', SEED_ROUTES_VERSION)
     }
 
-    const rumorCount = await env.DB.prepare(`SELECT COUNT(*) AS n FROM acts WHERE edition = '2027'`).first()
-    if (!rumorCount || Number(rumorCount.n) === 0) {
-      for (const act of SEED_ACTS) {
-        await env.DB.prepare(
-          `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
-           VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
-        )
-          .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
-          .run()
-      }
+    // Kandidaten voor 2027: op vaste id, dus een nieuwe kandidaat komt er ook bij
+    // als de editie al bestaat. Wat er al staat blijft ongemoeid.
+    for (const act of SEED_ACTS) {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
+         VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
+      )
+        .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
+        .run()
     }
 
     // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).

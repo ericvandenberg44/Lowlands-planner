@@ -91,8 +91,14 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
   assert.equal(switched.status, 200)
   const data = await state('u1')
   assert.equal(data.festival.name, 'Lowlands 2027')
-  assert.equal(data.acts.length, 4)
-  assert.ok(data.acts.every((a) => a.status === 'rumor'))
+  assert.equal(data.acts.length, 10, 'vier gerucht-kandidaten en zes speculaties van het forum')
+  assert.equal(data.acts.filter((a) => a.status === 'rumor').length, 4, 'uit het weekrapport')
+  assert.equal(data.acts.filter((a) => a.status === 'speculation').length, 6, 'van het Festileaks-forum')
+  assert.ok(
+    data.acts.every((a) => a.day == null && a.start_min == null && a.stage_id == null),
+    'geen dag, tijd of podium verzonnen voor een kandidaat',
+  )
+  assert.ok(data.acts.every((a) => a.source_url), 'elke kandidaat heeft een bron')
   assert.equal(data.changes.length, 0)
   assert.deepEqual(
     data.edition.options.map((o) => o.id),
@@ -101,8 +107,8 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
 
   const options2027 = data.edition.options.find((o) => o.id === '2027')
   assert.equal(options2027.confirmed, 0, 'nog geen artiest bevestigd voor 2027')
-  assert.equal(options2027.rumors, 4, 'de vier kandidaten staan als gerucht geteld')
-  assert.equal(options2027.acts, 4)
+  assert.equal(options2027.rumors, 10, 'gerucht en speculatie tellen allebei als niet bevestigd')
+  assert.equal(options2027.acts, 10)
 })
 
 test('beoordelen werkt en is idempotent', async () => {

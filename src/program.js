@@ -288,8 +288,14 @@ export function diffProgram(existing, rows, options = {}) {
   return { added, updated, removed, changes }
 }
 
+// Kandidaten met een vaste seed-id en zonder dag horen niet bij de programmering.
+// "Vervangen" slaat ze daarom over: een forumwens mag nooit als "afgelast" in de
+// lijst eindigen alleen omdat hij in een nieuwe import niet voorkomt.
+const CANDIDATE_PREFIXES = ['rumor-', 'spec-']
+
 function isSeed(act) {
-  return String(act.id || '').startsWith('rumor-') && act.day == null
+  const id = String(act.id || '')
+  return act.day == null && CANDIDATE_PREFIXES.some((prefix) => id.startsWith(prefix))
 }
 
 export function normalize(value) {
