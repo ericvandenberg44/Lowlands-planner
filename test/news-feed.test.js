@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { dutchDate, feedItems, lowlandsItems, newsIdFor, plainText, rumorTitle } from '../src/news-feed.js'
+import { dutchDate, FEED_URLS, feedItems, lowlandsItems, newsIdFor, plainText, rumorTitle } from '../src/news-feed.js'
+
+const article = (title, link, pubDate) =>
+  `<item><title>${title}</title><link>${link}</link><pubDate>${pubDate}</pubDate><description>${title}</description></item>`
+const wrap = (items) => `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>${items}</channel></rss>`
 
 const FEED = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
@@ -80,6 +84,17 @@ test('hetzelfde bericht krijgt hetzelfde id, zodat verversen niet dubbelt', () =
   assert.match(id, /^news-rss-[0-9a-f]+$/)
   assert.equal(newsIdFor(link), id)
   assert.notEqual(newsIdFor(link + 'x'), id)
+})
+
+test('de Lowlands-tag is de eerste bron, de hoofdfeed de terugval', () => {
+  assert.equal(FEED_URLS[0], 'https://festileaks.com/tag/lowlands-2027/feed/')
+  assert.equal(FEED_URLS[1], 'https://festileaks.com/feed/')
+})
+
+test('festivalpagina\'s en andere site-onderdelen zijn geen nieuws', () => {
+  const page = `<item><title>Lowlands 2027</title><link>https://festileaks.com/festival/lowlands/2027/</link><pubDate>Mon, 16 Nov 2026 08:00:00 +0000</pubDate><description>x</description></item>`
+  assert.equal(feedItems(wrap(page)).length, 0, 'een pagina zonder jaar/maand in de link telt niet mee')
+  assert.equal(feedItems(wrap(article('Lowlands 2027: nieuws', 'https://festileaks.com/2026/11/lowlands-nieuws/', 'Mon, 16 Nov 2026 08:00:00 +0000'))).length, 1)
 })
 
 test('de bronregel krijgt een Nederlandse datum', () => {

@@ -9,7 +9,7 @@ import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePositi
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
-import { FEED_URL, dutchDate, lowlandsItems, newsIdFor, rumorTitle } from './news-feed.js'
+import { FEED_URLS, dutchDate, feedItems, lowlandsItems, newsIdFor, rumorTitle } from './news-feed.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -947,15 +947,30 @@ async function exportAll(env) {
 // echt iets: hij laadt niet dezelfde lijst opnieuw, maar kijkt of er iets bij is.
 async function refreshNews(env) {
   await syncNewsSeed(env)
+  // Eerst de Lowlands-tag van Festileaks, dan de hoofdfeed als terugval.
+  // NEWS_FEED_URL laat een andere bron instellen zonder codewijziging (en maakt
+  // het testen met een eigen feed mogelijk).
+  const sources = env.NEWS_FEED_URL ? [String(env.NEWS_FEED_URL)] : FEED_URLS
   let items = []
-  let error = null
-  try {
-    const res = await fetch(FEED_URL, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
-    if (!res.ok) throw new Error('feed ' + res.status)
-    items = lowlandsItems(await res.text())
-  } catch {
-    error = 'De nieuwsbron is niet bereikbaar'
+  let checked = 0
+  let reached = false
+  for (const url of sources) {
+    try {
+      const res = await fetch(url, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
+      if (!res.ok) continue
+      const xml = await res.text()
+      reached = true
+      checked += feedItems(xml).length
+      const found = lowlandsItems(xml)
+      if (found.length) {
+        items = found
+        break
+      }
+    } catch {
+      // Volgende bron proberen; onderaan blijkt of er helemaal niets bereikbaar was.
+    }
   }
+  const error = reached ? null : 'De nieuwsbron is niet bereikbaar'
 
   const existing = await env.DB.prepare('SELECT id, source_url FROM news').all()
   const known = new Set()
@@ -988,7 +1003,7 @@ async function refreshNews(env) {
     added += 1
   }
 
-  return json({ ok: true, checked: items.length, added, error })
+  return json({ ok: true, checked, added, error })
 }
 
 // Nieuws toevoegen: titel is verplicht, een bron mag leeg zijn maar wordt dan ook

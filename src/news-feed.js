@@ -20,8 +20,17 @@ const MONTHS = [
   'december',
 ]
 
-export const FEED_URL = 'https://festileaks.com/feed/'
+// De tagpagina van Festileaks bevat alleen Lowlands-2027-berichten; de hoofdfeed
+// is de terugval voor het geval die tag verdwijnt of leeg raakt. De hoofdfeed
+// noemt Lowlands zelden in een titel, waardoor verversen daar meestal niets vond.
+export const TAG_FEED_URL = 'https://festileaks.com/tag/lowlands-2027/feed/'
+export const MAIN_FEED_URL = 'https://festileaks.com/feed/'
+export const FEED_URLS = [TAG_FEED_URL, MAIN_FEED_URL]
 export const LOWLANDS_MENTION = /\blowlands\b/i
+
+// Alleen echte artikelen (met jaar en maand in de link), geen festivalpagina's
+// of andere site-onderdelen die ook in een feed kunnen staan.
+const ARTICLE_URL = /\/20\d\d\/\d\d\//
 
 function decodeEntities(value) {
   return String(value || '')
@@ -65,7 +74,7 @@ export function feedItems(xml) {
       const publishedAt = Number.isNaN(published.getTime()) ? '' : published.toISOString().slice(0, 10)
       return { title, link, summary, publishedAt }
     })
-    .filter((item) => item.title && /^https?:\/\//i.test(item.link) && item.publishedAt)
+    .filter((item) => item.title && /^https?:\/\//i.test(item.link) && ARTICLE_URL.test(item.link) && item.publishedAt)
 }
 
 // Alleen wat over Lowlands gaat, nieuwste eerst, met een bovengrens zodat één
