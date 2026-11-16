@@ -2455,3 +2455,35 @@ textarea.notitie {
   text-transform: uppercase;
   color: var(--muted);
 }
+
+/* Meerdere metingen van hetzelfde stuk: de rij zelf, en de geschiedenis met
+   tijdstippen eronder. De mediaan staat in de samenvatting, want dat is wat telt. */
+.route-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.route-measures {
+  margin-top: 6px;
+}
+
+.route-measures summary {
+  cursor: pointer;
+  color: #b9b9c9;
+  font-size: 12px;
+}
+
+.measure-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.source-mediaan {
+  background: rgba(59, 130, 246, 0.18);
+  color: #9dbbf9;
+}

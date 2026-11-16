@@ -83,8 +83,13 @@ test('hetzelfde bestand telt niet dubbel en een verkeerde import kun je weghalen
   assert.equal(afterDuplicate.data.walks.length, 1, 'geen tweede rij in het totaal')
   assert.equal(
     afterDuplicate.data.routes.find((r) => r.id === 'heineken|lima').minutes,
-    9,
-    'de overstap blijft zoals hij was',
+    12,
+    'de dubbele import telt niet mee: de mediaan van 9 en 15 minuten is 12',
+  )
+  assert.equal(
+    afterDuplicate.data.routeMeasures.filter((m) => m.pair === 'heineken|lima').length,
+    2,
+    'twee echte metingen, geen derde uit hetzelfde bestand',
   )
 
   // Verwijderen: wandeling weg, overstap terug naar de kaart.
@@ -93,12 +98,19 @@ test('hetzelfde bestand telt niet dubbel en een verkeerde import kun je weghalen
   assert.equal(foreign.status, 403, 'de ander kan jouw wandeling niet weghalen')
   const removed = await call('/api/walks/remove', { user: 'account-a', method: 'POST', body: { id: imported.id } })
   assert.equal(removed.status, 200)
-  assert.equal(removed.data.route, 'kaart', 'de overstap komt weer van de kaart')
+  assert.equal(removed.data.route, 'zelf', 'de zelf ingevulde meting blijft over')
+  assert.equal(removed.data.minutes, 9, 'zonder de wandeling telt de mediaan van wat er nog is')
 
   const afterRemove = await call('/api/state', { user: 'account-a' })
   assert.equal(afterRemove.data.walks.length, 0, 'de wandeling is weg uit het totaal')
   const restored = afterRemove.data.routes.find((r) => r.id === 'heineken|lima')
-  assert.equal(restored.source, 'kaart', 'de kaartafstand geldt weer')
+  assert.equal(restored.source, 'zelf', 'de zelf ingevulde meting geldt weer')
+  assert.equal(restored.minutes, 9)
+  assert.equal(
+    afterRemove.data.routeMeasures.filter((m) => m.pair === 'heineken|lima').length,
+    1,
+    'precies de geïmporteerde meting is weg',
+  )
 
   // Na verwijderen mag hetzelfde bestand opnieuw: het is geen duplicaat meer.
   const again = await call('/api/walks', { user: 'account-a', method: 'POST', body: walkBody })

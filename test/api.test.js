@@ -440,6 +440,48 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(clockRow.meters, 650, 'de app bewaart de afstand die bij 3 km/u bij die tijd hoort')
   assert.equal(clockRow.source, 'klok', 'een klokmeting blijft herkenbaar als eigen meting')
 
+  // Meerdere metingen van hetzelfde stuk: elke meting blijft bewaard met zijn
+  // tijdstip, en de mediaan bepaalt de overstap. Eén misklik verschuift hem niet.
+  const one = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'xray', to: 'adonis', meters: 300, source: 'klok', measuredAt: '2026-08-21T18:00:00.000Z' },
+  })
+  assert.equal(one.status, 200)
+  assert.equal(one.data.measures, 1)
+  await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'xray', to: 'adonis', meters: 320, source: 'klok', measuredAt: '2026-08-21T18:30:00.000Z' },
+  })
+  const thirdMeasure = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'adonis', to: 'xray', meters: 1600, source: 'klok', measuredAt: '2026-08-21T19:00:00.000Z' },
+  })
+  assert.equal(thirdMeasure.status, 200)
+  assert.equal(thirdMeasure.data.measures, 3)
+  assert.equal(thirdMeasure.data.meters, 320, 'de uitschieter van 1600 m verschuift de mediaan niet')
+
+  const mixedRow = (await state('u1')).routes.find((r) => r.id === 'adonis|xray')
+  assert.equal(mixedRow.meters, 320)
+  assert.equal(mixedRow.minutes, 6)
+  assert.equal(mixedRow.measures, 3, 'de app weet hoeveel metingen erachter zitten')
+  assert.equal(mixedRow.source, 'klok', 'drie klokmetingen blijven klokmetingen')
+
+  const history = (await state('u1')).routeMeasures.filter((m) => m.pair === 'adonis|xray')
+  assert.equal(history.length, 3, 'elke meting staat er apart in, ook de misklik')
+  assert.deepEqual(
+    history.map((m) => m.meters),
+    [1600, 320, 300],
+    'nieuwste eerst, zodat de geschiedenis leesbaar is',
+  )
+  assert.deepEqual(
+    history.map((m) => m.measured_at),
+    ['2026-08-21T19:00:00.000Z', '2026-08-21T18:30:00.000Z', '2026-08-21T18:00:00.000Z'],
+    'elke meting houdt het tijdstip waarop hij gedaan is',
+  )
+
   const claim = await call('/api/walks/claim', { user: 'u1', method: 'POST', body: {} })
   assert.equal(claim.status, 200)
   assert.equal((await state('u1')).canImportWalks, true, 'de eigenaar ziet de import')

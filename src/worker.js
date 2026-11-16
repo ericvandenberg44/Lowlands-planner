@@ -7,6 +7,7 @@ import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
+import { measureSource, medianMeters } from './route-stats.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
 import {
@@ -149,6 +150,11 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS choices (act_id TEXT PRIMARY KEY, status TEXT, updated_by TEXT, updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS notes (user_id TEXT, act_id TEXT, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
       `CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, from_stage TEXT, to_stage TEXT, minutes INTEGER, meters INTEGER, updated_at TEXT)`,
+      // Elke meting van een stuk apart, met het tijdstip: meerdere keren meten
+      // mag, en de mediaan bepaalt wat de overstap uiteindelijk is.
+      `CREATE TABLE IF NOT EXISTS route_measures (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, minutes INTEGER, source TEXT, measured_at TEXT, user_id TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_route_measures_pair ON route_measures (pair, measured_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_route_measures_user ON route_measures (user_id)`,
       `CREATE TABLE IF NOT EXISTS tips (id INTEGER PRIMARY KEY AUTOINCREMENT, from_user TEXT, to_user TEXT, act_id TEXT, message TEXT, created_at TEXT, read_at TEXT)`,
       // Plekken op de kaart die je zelf tikt: wc, ehbo, eten, kraam, afspreekplek.
       `CREATE TABLE IF NOT EXISTS spots (id TEXT PRIMARY KEY, name TEXT, kind TEXT, x REAL, y REAL, created_by TEXT, created_at TEXT)`,
@@ -168,6 +174,7 @@ function ensureSchema(env) {
       'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
       'ALTER TABLE routes ADD COLUMN source TEXT',
+      'ALTER TABLE routes ADD COLUMN measures INTEGER DEFAULT 0',
       'ALTER TABLE walks ADD COLUMN fingerprint TEXT',
       // Waar iemand staat (podium of camping), per account; leeg = nog niet gekozen.
       'ALTER TABLE users ADD COLUMN here TEXT',
@@ -189,6 +196,37 @@ function ensureSchema(env) {
       // geen routes-tabel in deze omgeving
     }
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_acts_edition ON acts (edition, day, start_min)').run()
+    // Metingen van vóór de geschiedenis: de zelf gemeten overstap die er al
+    // stond wordt de eerste meting van dat stuk, met de datum van die meting.
+    // Alleen als er nog geen geschiedenis is, zodat dit niet elke start bijvult.
+    try {
+      await env.DB.prepare(
+        `INSERT INTO route_measures (pair, from_stage, to_stage, meters, minutes, source, measured_at, user_id)
+         SELECT r.id, r.from_stage, r.to_stage, COALESCE(r.meters, r.minutes * 50), r.minutes, COALESCE(r.source, 'zelf'),
+                COALESCE(r.updated_at, ?)
+           FROM routes r
+          WHERE r.source IS NOT NULL AND r.source != 'kaart'
+            AND NOT EXISTS (SELECT 1 FROM route_measures m WHERE m.pair = r.id)`,
+      )
+        .bind(now())
+        .run()
+      // Geïmporteerde wandelingen van vóór de geschiedenis worden ook metingen.
+      await env.DB.prepare(
+        `INSERT INTO route_measures (pair, from_stage, to_stage, meters, minutes, source, measured_at, user_id)
+         SELECT CASE WHEN w.from_stage < w.to_stage THEN w.from_stage || '|' || w.to_stage ELSE w.to_stage || '|' || w.from_stage END,
+                w.from_stage, w.to_stage, MAX(1, CAST(ROUND(w.seconds / 60.0) AS INTEGER)) * 50,
+                MAX(1, CAST(ROUND(w.seconds / 60.0) AS INTEGER)), 'gpx', w.started_at, w.user_id
+           FROM walks w
+          WHERE NOT EXISTS (SELECT 1 FROM route_measures m
+                             WHERE m.pair = CASE WHEN w.from_stage < w.to_stage THEN w.from_stage || '|' || w.to_stage ELSE w.to_stage || '|' || w.from_stage END
+                               AND m.source = 'gpx' AND m.measured_at = w.started_at)`,
+      ).run()
+      await env.DB.prepare(
+        'UPDATE routes SET measures = (SELECT COUNT(*) FROM route_measures m WHERE m.pair = routes.id)',
+      ).run()
+    } catch {
+      // geen routes-tabel in deze omgeving
+    }
     // Hetzelfde bestand twee keer importeren mag niet dubbel tellen.
     try {
       await env.DB.prepare(
@@ -424,6 +462,7 @@ async function getState(env, user) {
   const choices = await env.DB.prepare('SELECT * FROM choices').all()
   const notes = await env.DB.prepare('SELECT * FROM notes').all()
   const routes = await env.DB.prepare('SELECT * FROM routes').all()
+  const routeMeasures = await env.DB.prepare('SELECT * FROM route_measures ORDER BY measured_at DESC, id DESC').all()
   const spots = await env.DB.prepare('SELECT * FROM spots ORDER BY created_at, id').all()
   const mapScale = Number(await setting(env, 'map_scale')) || 1
   const tentRaw = await setting(env, 'tent')
@@ -488,6 +527,7 @@ async function getState(env, user) {
       choices: choices.results || [],
       notes: notes.results || [],
       routes: routes.results || [],
+      routeMeasures: routeMeasures.results || [],
       walks: walks.results || [],
       // Wie de Strava-import mag gebruiken: één account, vastgelegd als id.
       canImportWalks: Boolean(importOwner) && importOwner === user.sub,
@@ -756,13 +796,42 @@ async function setRoute(env, user, data) {
 
   const [a, b] = [from, to].sort()
   const id = `${a}|${b}`
+  // Het tijdstip van de meting (toen de klok liep), niet per se het moment van
+  // opslaan: zonder bereik kan dat uren later zijn.
+  const stamp = data.measuredAt && !Number.isNaN(Date.parse(data.measuredAt)) ? new Date(data.measuredAt).toISOString() : now()
+  const summary = await recordMeasure(env, from, to, meters, source, stamp, user.sub)
+  return json({ ok: true, id, ...summary })
+}
+
+// Elke meting apart bewaren en daarna de mediaan van alle metingen van dat stuk
+// als geldende afstand zetten. Eén misklik verandert de mediaan nauwelijks, en
+// met een nieuwe meting erbij zet je hem weer recht.
+async function recordMeasure(env, from, to, meters, source, measuredAt, userId) {
+  const [a, b] = [from, to].sort()
+  const pair = `${a}|${b}`
   await env.DB.prepare(
-    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = excluded.source, updated_at = excluded.updated_at`,
+    `INSERT INTO route_measures (pair, from_stage, to_stage, meters, minutes, source, measured_at, user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, a, b, minutes, meters, now(), source)
+    .bind(pair, a, b, meters, Math.max(1, Math.round(meters / 50)), source, measuredAt, userId || null)
     .run()
-  return json({ ok: true, id, minutes, meters })
+  return await recomputeRoute(env, a, b)
+}
+
+// De mediaan van alle metingen van een stuk, of null als er geen metingen zijn.
+// De rijen die de app leest (routes) blijven hetzelfde, met `measures` erbij
+// zodat de app kan zeggen hoeveel metingen erachter zitten.
+async function recomputeRoute(env, from, to) {
+  const [a, b] = [from, to].sort()
+  const pair = `${a}|${b}`
+  const rows = await env.DB.prepare('SELECT meters, source FROM route_measures WHERE pair = ?').bind(pair).all()
+  const list = rows.results || []
+  const meters = medianMeters(list.map((row) => row.meters))
+  if (meters == null) return null
+  const minutes = Math.max(1, Math.round(meters / 50))
+  const source = measureSource(list.map((row) => row.source))
+  await upsertRoute(env, a, b, minutes, meters, source, list.length)
+  return { meters, minutes, measures: list.length, source }
 }
 
 // Wie mag wandelingen importeren? Dat staat vast in de database als account-id,
@@ -805,14 +874,17 @@ async function addWalk(env, user, data) {
 
   const seconds = Math.round(Number(data.seconds))
   const meters = Math.round(Number(data.meters))
-  const startedAt = String(data.startedAt || '')
+  const rawStart = String(data.startedAt || '')
   if (!Number.isFinite(seconds) || seconds < 15 || seconds > 6 * 3600) {
     return json({ error: 'Looptijd moet tussen 15 seconden en 6 uur zijn' }, 400)
   }
   if (!Number.isFinite(meters) || meters < 10 || meters > 12000) {
     return json({ error: 'Afstand moet tussen 10 meter en 12 kilometer zijn' }, 400)
   }
-  if (Number.isNaN(Date.parse(startedAt))) return json({ error: 'Onbekende starttijd' }, 400)
+  if (Number.isNaN(Date.parse(rawStart))) return json({ error: 'Onbekende starttijd' }, 400)
+  // Eén vorm voor het tijdstip, zodat de wandeling en haar meting dezelfde
+  // sleutel houden als je hem later weghaalt.
+  const startedAt = new Date(rawStart).toISOString()
 
   const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
   if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
@@ -839,18 +911,18 @@ async function addWalk(env, user, data) {
 
   // De overstap zelf rekent met de gemeten tijd; de afstand die daarbij hoort
   // is die van 3 km/u, zodat het vertrekadvies dezelfde minuten geeft.
-  await upsertRoute(env, from, to, minutes, minutes * 50, 'gpx')
+  await recordMeasure(env, from, to, minutes * 50, 'gpx', new Date(startedAt).toISOString(), user.sub)
 
   return json({ ok: true, minutes, meters, seconds, from, to })
 }
 
-async function upsertRoute(env, from, to, minutes, meters, source) {
+async function upsertRoute(env, from, to, minutes, meters, source, measures = 0) {
   const [a, b] = [from, to].sort()
   await env.DB.prepare(
-    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = excluded.source, updated_at = excluded.updated_at`,
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source, measures) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = excluded.source, updated_at = excluded.updated_at, measures = excluded.measures`,
   )
-    .bind(`${a}|${b}`, a, b, minutes, meters, now(), source)
+    .bind(`${a}|${b}`, a, b, minutes, meters, now(), source, measures)
     .run()
 }
 
@@ -870,18 +942,16 @@ async function removeWalk(env, user, data) {
   await env.DB.prepare('DELETE FROM walks WHERE id = ?').bind(id).run()
 
   const [a, b] = [walk.from_stage, walk.to_stage].sort()
-  const latest = await env.DB.prepare(
-    `SELECT seconds FROM walks WHERE (from_stage = ? AND to_stage = ?) OR (from_stage = ? AND to_stage = ?)
-     ORDER BY started_at DESC, id DESC LIMIT 1`,
-  )
-    .bind(a, b, b, a)
-    .first()
+  // De meting van deze wandeling weghalen en de mediaan van de rest opnieuw
+  // bepalen: één verkeerde import mag de overstap niet blijven bepalen.
+  await env.DB.prepare('DELETE FROM route_measures WHERE pair = ? AND source = ? AND measured_at = ?')
+    .bind(`${a}|${b}`, 'gpx', walk.started_at)
+    .run()
+  const summary = await recomputeRoute(env, a, b)
   const seed = SEED_ROUTES.find(([routeId]) => routeId === `${a}|${b}`)
 
-  if (latest) {
-    const minutes = Math.max(1, Math.round(Number(latest.seconds) / 60))
-    await upsertRoute(env, a, b, minutes, minutes * 50, 'gpx')
-    return json({ ok: true, route: 'gpx', minutes })
+  if (summary) {
+    return json({ ok: true, route: summary.source, minutes: summary.minutes, measures: summary.measures })
   }
   if (seed) {
     await upsertRoute(env, a, b, seed[4], seed[3], 'kaart')

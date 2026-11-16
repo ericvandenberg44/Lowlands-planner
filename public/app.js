@@ -2281,7 +2281,7 @@ function plattegrondView() {
     </div>
 
         <div class="section-title"><b>Loopklok</b> · onderweg meten</div>
-    <div class="card">
+    <div class="card" id="loopklok">
       <p class="hint" style="margin-top:0">Op het terrein meet je de overstap zelf: tik bij het podium waar je weggaat op <b>Start lopen</b>, en bij aankomst op <b>Aankomst</b>. Die tijd komt als eigen meting in de berekening — het vertrekadvies en de waarschuwingen bij te krappe overstappen gebruiken hem daarna in plaats van de kaart.</p>
       ${walkClockView()}
       ${gpxImportView()}
@@ -2312,7 +2312,7 @@ function plattegrondView() {
           ? `<ul class="list-plain route-list">${routes
               .map(
                 (r) =>
-                  `<li><span>${esc(placeName(r.from_stage))} ↔ ${esc(placeName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b> ${routeSourceTag(r)}</li>`,
+                  `<li class="route-row"><div class="route-line"><span>${esc(placeName(r.from_stage))} ↔ ${esc(placeName(r.to_stage))}</span><b>${routeMeters(r)} m · ${Number(r.minutes)} min</b> ${routeSourceTag(r)}</div>${routeMeasuresHtml(r)}</li>`,
               )
               .join('')}</ul>`
           : '<p class="hint">Nog geen afstanden ingevuld.</p>'
@@ -3097,6 +3097,8 @@ function routeSourceTag(route) {
   if (route.source === 'kaart') return '<span class="tag source-badge source-kaart">kaart</span>'
   if (route.source === 'klok') return '<span class="tag source-badge source-zelf">met de klok</span>'
   if (route.source === 'gpx') return '<span class="tag source-badge source-zelf">uit je gps</span>'
+  if (route.source === 'mediaan')
+    return `<span class="tag source-badge source-mediaan">mediaan van ${Number(route.measures) || 2}</span>`
   return '<span class="tag source-badge source-zelf">zelf gemeten</span>'
 }
 
@@ -3106,7 +3108,54 @@ function routeSource(from, to) {
   if (!row) return null
   if (row.source === 'kaart') return 'kaart'
   if (row.source === 'klok') return 'klok'
+  if (row.source === 'mediaan') return 'mediaan'
   return row.source === 'gpx' ? 'gpx' : 'zelf'
+}
+
+// Alle metingen van één stuk, met tijdstip. Meerdere keren meten mag: de mediaan
+// bepaalt de overstap, en met een nieuwe meting zet je een misklik recht.
+function pairMeasures(id) {
+  return (state.data.routeMeasures || []).filter((row) => row.pair === id)
+}
+
+function measureTime(iso) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return 'tijdstip onbekend'
+  return date.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function measureSourceText(source) {
+  if (source === 'klok') return 'met de klok'
+  if (source === 'gpx') return 'uit je gps'
+  return 'zelf ingevuld'
+}
+
+function measureWho(userId) {
+  if (!userId) return ''
+  const user = (state.data.users || []).find((row) => row.id === userId)
+  return user && user.name ? ` · ${user.name}` : ''
+}
+
+// De geschiedenis bij een overstap: pas zichtbaar als er meer dan één meting is,
+// met de mediaan erbij zodat je ziet wat er werkelijk telt.
+function routeMeasuresHtml(route) {
+  const list = pairMeasures(route.id)
+  if (!list.length) return ''
+  const summary =
+    list.length === 1 ? '1 meting' : `${list.length} metingen · mediaan ${routeMeters(route)} m`
+  return `
+    <details class="route-measures"${list.length >= 2 ? ' open' : ''}>
+      <summary>${summary}</summary>
+      <ul class="list-plain measure-list">
+        ${list
+          .map(
+            (row) =>
+              `<li><span>${esc(measureTime(row.measured_at))}</span><b>${Number(row.meters)} m</b> <span class="hint">${esc(measureSourceText(row.source))}${esc(measureWho(row.user_id))}</span></li>`,
+          )
+          .join('')}
+      </ul>
+      <button class="btn ghost" data-act="route-again" data-from="${esc(route.from_stage)}" data-to="${esc(route.to_stage)}">Opnieuw meten</button>
+    </details>`
 }
 
 // De loopklok: start bij het ene podium, aankomst bij het andere. De lopende
@@ -3234,6 +3283,8 @@ function walkClockView() {
       )
       .join('')
   const walk = state.walk
+  // "Opnieuw meten" uit de lijst zet het stuk alvast in de keuzes.
+  const again = state.walkPair || null
 
   if (!walk) {
     const known = stages.filter((s) => geoPoint(s.id))
@@ -3247,10 +3298,16 @@ function walkClockView() {
       : 'Bij start en aankomst vraagt de app één gps-meting: dat kost bijna geen accu en legt de plek van het podium vast. De tijd die je klokt blijft de meting.'
     return `
       <div class="filter-row" style="gap:8px;flex-wrap:wrap">
-        <select class="field" id="walk-from"><option value="">Waar vertrek je…</option>${options(null)}</select>
+        <select class="field" id="walk-from"><option value="">Waar vertrek je…</option>${options(again ? again.from : null)}</select>
         <button class="btn" data-act="walk-start">Start lopen</button>
       </div>
-      <p class="hint" style="margin:6px 0 0">${knownText}</p>`
+      <p class="hint" style="margin:6px 0 0">${
+        again
+          ? `Opnieuw meten van ${esc(placeName(again.from))} ↔ ${esc(placeName(again.to))}: start bij ${esc(
+              placeName(again.from),
+            )} en tik bij aankomst op ${esc(placeName(again.to))}. `
+          : ''
+      }${knownText}</p>`
   }
 
   const seconds = walkSeconds(walk)
@@ -3259,7 +3316,7 @@ function walkClockView() {
       <div class="walk-clock running">
         <div class="walk-clock-line"><b>${esc(placeName(walk.from))}</b> · onderweg <span class="walk-elapsed" id="walk-elapsed">${clockText(seconds)}</span></div>
         ${walkFixLine('from', walk.from)}
-        <select class="field" id="walk-to"><option value="">Waar kom je aan…</option>${options(null)}</select>
+        <select class="field" id="walk-to"><option value="">Waar kom je aan…</option>${options(again ? again.to : null)}</select>
         <div class="filter-row" style="gap:8px;flex-wrap:wrap">
           <button class="btn" data-act="walk-stop">Aankomst — stop</button>
           <button class="btn ghost" data-act="walk-cancel">Afbreken</button>
@@ -3617,6 +3674,20 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  // Opnieuw meten: hetzelfde stuk nog eens klokken. De vorige metingen blijven
+  // staan; de mediaan bepaalt wat er telt.
+  if (act === 'route-again') {
+    const from = target.dataset.from
+    const to = target.dataset.to
+    if (!from || !to) return toast('Dit stuk heeft nog geen twee kanten')
+    state.walkPair = { from, to }
+    render({ keepScroll: true })
+    const card = document.getElementById('loopklok')
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    toast(`Opnieuw meten: start bij ${placeName(from)} en tik bij aankomst op ${placeName(to)}`)
+    return
+  }
+
   if (act === 'walk-start') {
     const from = (document.getElementById('walk-from') || {}).value || ''
     if (!from) return toast('Kies eerst het podium waar je weggaat')
@@ -3646,7 +3717,10 @@ document.addEventListener('click', async (event) => {
     const walk = state.walk
     const minutes = walk && walk.to ? measuredMinutes(walkSeconds(walk)) : null
     if (!walk || !walk.to || minutes == null) return toast('Geen geldige meting om te bewaren')
-    const payload = { from: walk.from, to: walk.to, minutes, source: 'klok' }
+    // Het tijdstip van de meting is het startmoment van de klok; zonder bereik
+    // kan het opslaan later gebeuren, maar de meting blijft die van toen.
+    const measuredAt = walk.startedAt ? new Date(walk.startedAt).toISOString() : undefined
+    const payload = { from: walk.from, to: walk.to, minutes, source: 'klok', measuredAt }
     const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/route', payload)
     if (res && res.error) {
       // Zonder bereik gaat de meting de wachtrij in; de klok is dan klaar.
@@ -3658,6 +3732,7 @@ document.addEventListener('click', async (event) => {
       return toast('Geen bereik — de looptijd staat in de wachtrij en telt al mee')
     }
     state.walk = null
+    state.walkPair = null
     persistWalk()
     await fetchState(true)
     toast(`Looptijd bewaard · ${placeName(walk.from)} ↔ ${placeName(walk.to)} ${minutes} min`)
