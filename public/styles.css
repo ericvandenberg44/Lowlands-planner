@@ -2400,3 +2400,58 @@ textarea.notitie {
   font-size: 13px;
   line-height: 1.45;
 }
+
+/* Kleding bij het weer: twee figuren naast elkaar, zodat je in één oogopslag
+   ziet wat je aan moet. De tekening volgt dezelfde grenzen als het advies
+   erboven, en print mee als zwart-wittekening met de kledingkleuren. */
+.weather-outfit {
+  margin: 10px 0 0;
+  padding: 10px 10px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.weather-outfit svg {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  margin: 0 auto;
+}
+
+.weather-outfit figcaption {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Grafische weergave: het weericoon naast de datum en de temperatuurgrafiek met
+   de neerslagkans als balken. Beide zijn SVG en schalen mee met de kaart. */
+.weather-head-date {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.weather-head-date .weather-glyph {
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+
+.weather-chart {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  height: auto;
+  margin: 6px auto 0;
+}
+
+.weather-legend {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}

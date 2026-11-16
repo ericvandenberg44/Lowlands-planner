@@ -61,19 +61,10 @@ import {
   walkSeconds,
   WALK_CLOCK_KEY,
 } from './walkclock.js'
-import {
-  LOWLANDS_DAYS,
-  WEATHER_CACHE_KEY,
-  WEATHER_FRESH_MS,
-  WEATHER_PLACE,
-  WEATHER_SOURCE,
-  beaufort,
-  forecastStatus,
-  weatherAdvice,
-  weatherCodeText,
-  weatherDays,
-  weatherUrl,
-} from './weather.js'
+import { LOWLANDS_DAYS, WEATHER_CACHE_KEY, WEATHER_FRESH_MS, forecastStatus, weatherDays, weatherUrl } from './weather.js'
+// De kaart zelf staat in weather-card.js, zodat de preview met verzonnen cijfers
+// precies dezelfde kaart toont als het dashboard.
+import { weatherCardHtml } from './weather-card.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
 // sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
@@ -834,92 +825,10 @@ async function loadWeather(force = false) {
   if (state.data) render({ keepScroll: true })
 }
 
-function weatherTemp(value) {
-  return value == null ? '–' : `${Math.round(value)}°`
-}
-
-function weatherDecimal(value) {
-  return String(Math.round(value * 10) / 10).replace('.', ',')
-}
-
-function weatherDayView(day) {
-  const advice = weatherAdvice(day)
-  const code = weatherCodeText(day.code)
-  const facts = []
-  if (day.rainChance != null) {
-    facts.push(`neerslag ${Math.round(day.rainChance)}%${day.rainMm == null ? '' : ` (${weatherDecimal(day.rainMm)} mm)`}`)
-  }
-  if (day.cloud != null) facts.push(`bewolking ${Math.round(day.cloud)}%`)
-  if (day.wind != null) {
-    facts.push(
-      `wind ${beaufort(day.wind)} Bft (${Math.round(day.wind)} km/u)${day.gusts == null ? '' : `, vlagen ${Math.round(day.gusts)}`}`,
-    )
-  }
-  if (day.uv != null) facts.push(`UV ${weatherDecimal(day.uv)}`)
-  const slots = (day.slots || [])
-    .map((slot) => `<span class="weather-slot"><b>${weatherTemp(slot.temp)}</b>${esc(slot.key)}</span>`)
-    .join('')
-  const lines = []
-  if (advice && advice.sun) {
-    const alert = advice.sun.level === 'alert' ? ' <span class="tag important">ZONNEBRAND</span>' : ''
-    lines.push(`☀️ ${esc(advice.sun.text)}${alert}`)
-  }
-  // De uren waarop het nat wordt staan in dezelfde regel als het regenadvies,
-  // zodat er niet twee regenregels boven elkaar staan.
-  const windows = day.rainWindows || []
-  const peak = windows.reduce((top, window) => Math.max(top, window.peak), 0)
-  const when = windows.length
-    ? ` Regenuren: ${windows.map((window) => `${window.from}–${window.to}`).join(' · ')} (hoogste kans ${peak}%).`
-    : ''
-  if (advice && advice.rain) lines.push(`🌧️ ${esc(advice.rain + when)}`)
-  if (advice && advice.clothing) lines.push(`🧥 ${esc(advice.clothing)}`)
-  if (advice && advice.wind) lines.push(`💨 ${esc(advice.wind)}`)
-  return `<div class="weather-day">
-    <div class="weather-head">
-      <b>${esc(saleDayLabel(day.date, 'short'))}</b>
-      <span class="hint">${day.max == null ? '' : `max ${weatherTemp(day.max)}`}${day.min == null ? '' : `${day.max == null ? '' : ' · '}min ${weatherTemp(day.min)}`}${code ? ` · ${code.icon} ${esc(code.text)}` : ''}</span>
-    </div>
-    <div class="weather-slots">${slots}</div>
-    ${facts.length ? `<p class="weather-facts">${esc(facts.join(' · '))}</p>` : ''}
-    ${lines.map((line) => `<p class="weather-line">${line}</p>`).join('')}
-  </div>`
-}
-
 function weatherCard() {
   const status = forecastStatus(LOWLANDS_DAYS, todayISO())
   const days = status.state === 'forecast' && weather.payload ? weatherDays(weather.payload, LOWLANDS_DAYS) : []
-  const label = days.length ? 'verwachting' : status.state === 'past' ? 'geweest' : 'nog te vroeg'
-  let body = ''
-  if (status.state === 'past') {
-    body = '<p class="hint" style="margin:8px 0 0">Deze festivaldagen zijn geweest; er is geen voorspelling meer om te tonen.</p>'
-  } else if (status.state !== 'forecast') {
-    const opens = status.opensOn ? `vanaf ${saleDayLabel(status.opensOn, 'short')}` : 'ongeveer twee weken voor de eerste dag'
-    body = `<p class="hint" style="margin:8px 0 0">Nog geen verwachting: een bruikbaar weerbericht gaat ongeveer twee weken vooruit. ${esc(
-      opens.charAt(0).toUpperCase() + opens.slice(1),
-    )} komt hier het weer voor de drie dagen${status.daysUntil == null ? '' : ` — nog ${status.daysUntil} dagen`}.</p>`
-  } else if (!days.length) {
-    body = weather.error
-      ? `<p class="hint" style="margin:8px 0 0">Het weer kon niet opgehaald worden (${esc(weather.error)}).${
-          weather.at ? ` De laatste versie is van ${esc(new Date(weather.at).toLocaleString('nl-NL'))}.` : ''
-        }</p>`
-      : '<p class="hint" style="margin:8px 0 0">Weer ophalen…</p>'
-  } else {
-    const fetched = weather.at ? new Date(weather.at).toLocaleString('nl-NL') : ''
-    body = `${days.map(weatherDayView).join('')}
-      <p class="hint" style="margin:10px 0 0">Verwachting, geen garantie · opgehaald ${esc(fetched)}${
-        weather.error ? ' · verversen mislukte, dit is de laatste versie' : ''
-      } · <a href="${WEATHER_SOURCE}" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · <button class="btn ghost" data-act="weather-refresh">Opnieuw</button></p>`
-  }
-  return `<div class="card weather-card" style="margin-top:12px">
-    <div class="ticket-top">
-      <span class="label" style="margin-top:0">Weer op Lowlands 2027</span>
-      <span class="ticket-badge">${esc(label)}</span>
-    </div>
-    <p class="hint" style="margin:2px 0 0">${esc(WEATHER_PLACE.detail)}, ${esc(WEATHER_PLACE.name)} · ${esc(
-      saleDayLabel(LOWLANDS_DAYS[0], 'short'),
-    )} t/m ${esc(saleDayLabel(LOWLANDS_DAYS[2], 'short'))}</p>
-    ${body}
-  </div>`
+  return weatherCardHtml({ status, days, at: weather.at, error: weather.error })
 }
 
 /* ------------------------------ dashboard -------------------------------- */
@@ -3338,7 +3247,7 @@ function walkClockView() {
       : 'Bij start en aankomst vraagt de app één gps-meting: dat kost bijna geen accu en legt de plek van het podium vast. De tijd die je klokt blijft de meting.'
     return `
       <div class="filter-row" style="gap:8px;flex-wrap:wrap">
-        <select class="field" id="walk-from"><option value="">Vanaf welk podium…</option>${options(null)}</select>
+        <select class="field" id="walk-from"><option value="">Waar vertrek je…</option>${options(null)}</select>
         <button class="btn" data-act="walk-start">Start lopen</button>
       </div>
       <p class="hint" style="margin:6px 0 0">${knownText}</p>`

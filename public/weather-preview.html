@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Weerkaart – voorbeeld</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app" style="padding: 16px">
+      <p class="label" style="margin-top: 0">Voorbeeld</p>
+      <h1 style="font-size: 22px; margin: 4px 0 6px">Zo ziet het weerbericht eruit</h1>
+      <p class="hint" style="margin: 0 0 4px">
+        Verzonnen cijfers voor 20–22 augustus 2027, met dezelfde kaart en dezelfde regels als het dashboard. Pas als
+        Open-Meteo het echt geeft, staat dit in de app.
+      </p>
+      <div id="cards"></div>
+
+      <p class="label" style="margin-top: 24px">En vandaag</p>
+      <p class="hint" style="margin: 4px 0 0">
+        Dit is de echte stand op dit moment: de festivaldagen zijn nog te ver weg voor een bruikbare verwachting.
+      </p>
+      <div id="real"></div>
+    </div>
+
+    <script type="module">
+      import { LOWLANDS_DAYS, forecastStatus, weatherDays } from '/weather.js'
+      import { weatherCardHtml } from '/weather-card.js'
+
+      // Fictieve maar realistische zomerdagen in de polder: warm en zonnig, dan
+      // een middag met buien, dan koeler en wisselvallig. `rain` is de kans per
+      // uur, zodat de regenuren echt uit de uurlijkse reeks komen.
+      const MOCK = [
+        {
+          code: 1,
+          max: 27,
+          min: 15,
+          rainMax: 10,
+          rainMm: 0,
+          cloud: 22,
+          wind: 14,
+          gusts: 26,
+          uv: 6.4,
+          sun: 11.2,
+          rain: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+        },
+        {
+          code: 80,
+          max: 23,
+          min: 16,
+          rainMax: 78,
+          rainMm: 6.4,
+          cloud: 78,
+          wind: 22,
+          gusts: 41,
+          uv: 3.1,
+          sun: 4,
+          rain: [20, 20, 25, 25, 30, 35, 30, 25, 25, 30, 35, 40, 45, 50, 65, 72, 78, 70, 58, 45, 38, 34, 28, 22],
+        },
+        {
+          code: 3,
+          max: 21,
+          min: 14,
+          rainMax: 35,
+          rainMm: 0.8,
+          cloud: 64,
+          wind: 26,
+          gusts: 48,
+          uv: 2.4,
+          sun: 3.6,
+          rain: [20, 20, 20, 25, 30, 30, 35, 35, 35, 30, 25, 20, 15, 15, 10, 10, 10, 10, 15, 20, 20, 20, 20, 20],
+        },
+      ]
+
+      const round1 = (value) => Math.round(value * 10) / 10
+
+      function mockPayload() {
+        const daily = {
+          time: [],
+          weather_code: [],
+          temperature_2m_max: [],
+          temperature_2m_min: [],
+          precipitation_probability_max: [],
+          precipitation_sum: [],
+          cloud_cover_mean: [],
+          wind_speed_10m_max: [],
+          wind_gusts_10m_max: [],
+          uv_index_max: [],
+          sunshine_duration: [],
+        }
+        const hourly = {
+          time: [],
+          temperature_2m: [],
+          precipitation_probability: [],
+          cloud_cover: [],
+          wind_speed_10m: [],
+          uv_index: [],
+        }
+        LOWLANDS_DAYS.forEach((date, index) => {
+          const day = MOCK[index]
+          daily.time.push(date)
+          daily.weather_code.push(day.code)
+          daily.temperature_2m_max.push(day.max)
+          daily.temperature_2m_min.push(day.min)
+          daily.precipitation_probability_max.push(day.rainMax)
+          daily.precipitation_sum.push(day.rainMm)
+          daily.cloud_cover_mean.push(day.cloud)
+          daily.wind_speed_10m_max.push(day.wind)
+          daily.wind_gusts_10m_max.push(day.gusts)
+          daily.uv_index_max.push(day.uv)
+          daily.sunshine_duration.push(day.sun * 3600)
+          for (let hour = 0; hour < 24; hour += 1) {
+            const curve = Math.max(0, Math.sin(((hour - 6) / 16) * Math.PI))
+            hourly.time.push(`${date}T${String(hour).padStart(2, '0')}:00`)
+            hourly.temperature_2m.push(round1(day.min + (day.max - day.min) * curve))
+            hourly.precipitation_probability.push(day.rain[hour])
+            hourly.cloud_cover.push(index === 0 ? Math.round(day.cloud + (curve - 0.5) * 30) : day.cloud)
+            hourly.wind_speed_10m.push(round1(day.wind * (0.6 + curve * 0.5)))
+            hourly.uv_index.push(round1(Math.max(0, day.uv * Math.sin(((hour - 6) / 15) * Math.PI))))
+          }
+        })
+        return { daily, hourly }
+      }
+
+      const days = weatherDays(mockPayload(), LOWLANDS_DAYS)
+      document.getElementById('cards').innerHTML = weatherCardHtml({
+        status: { state: 'forecast', daysUntil: 277, opensOn: '' },
+        days,
+        at: Date.now(),
+      })
+
+      const today = new Date().toISOString().slice(0, 10)
+      document.getElementById('real').innerHTML = weatherCardHtml({
+        status: forecastStatus(LOWLANDS_DAYS, today),
+        days: [],
+      })
+    </script>
+  </body>
+</html>

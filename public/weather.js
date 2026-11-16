@@ -159,6 +159,18 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
       })
     }
     const sunshine = number(daily.sunshine_duration && daily.sunshine_duration[index])
+    // Alle uren van de dag, voor de grafiek in de kaart. Ontbreekt een uur, dan
+    // valt het weg; de grafiek laat het gat zien in plaats van het te vullen.
+    const hours = []
+    for (let hour = 0; hour < 24; hour += 1) {
+      const at = times.indexOf(`${date}T${String(hour).padStart(2, '0')}:00`)
+      if (at === -1) continue
+      hours.push({
+        hour,
+        temp: number(hourly.temperature_2m && hourly.temperature_2m[at]),
+        rain: number(hourly.precipitation_probability && hourly.precipitation_probability[at]),
+      })
+    }
     rows.push({
       date,
       code: number(daily.weather_code && daily.weather_code[index]),
@@ -172,6 +184,7 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
       uv: number(daily.uv_index_max && daily.uv_index_max[index]),
       sunshineHours: sunshine === null ? null : Math.round((sunshine / 3600) * 10) / 10,
       slots,
+      hours,
       rainWindows: rainWindows(hourly, date),
     })
   }
@@ -251,6 +264,9 @@ export function weatherAdvice(day) {
     else if (max !== null && max >= 10) clothing = 'Trui en jas mee; het is fris.'
     else clothing = 'Warme laag, jas en sjaal; het is koud.'
     if (min !== null && min <= 10) clothing += ' Voor de nacht: warme slaapzak en extra deken.'
+    // De tekening met de kleding trekt bij buien een regenjas aan; het advies
+    // zegt dat dan ook, zodat tekst en plaatje hetzelfde vertellen.
+    if (rain !== null && rain >= SHOWER_CHANCE) clothing += ' Regenjas mee voor de buien.'
     if (rain !== null && rain >= 60) clothing += ' Waterdichte schoenen.'
   }
 

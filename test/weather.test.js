@@ -193,6 +193,7 @@ test('het advies volgt vaste regels: zonnebrand, kleding, regen en wind', () => 
   assert.equal(mild.sun.level, 'let-op')
   assert.match(mild.sun.text, /Zonnebrand mee: UV 4/)
   assert.match(mild.rain, /Kans op buien \(35%\)/)
+  assert.match(mild.clothing, /Regenjas mee voor de buien/, 'de tekening en het advies zeggen hetzelfde')
 
   const unknown = weatherAdvice({ max: 20 })
   assert.equal(unknown.sun, null, 'zonder UV geen zonnebrandadvies')
