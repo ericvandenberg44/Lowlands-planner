@@ -89,11 +89,6 @@ function dateRange(festival) {
   return `${days[0].label} – ${days[2].label} ${MONTH_LONG[new Date(festival.endDate + 'T12:00:00Z').getUTCMonth()]}`
 }
 
-function editionOption(id) {
-  const options = (state.data && state.data.edition && state.data.edition.options) || []
-  return options.find((o) => o.id === id) || null
-}
-
 // Kleur per festivaldag: koele tinten, bewust ver buiten paars, groen, geel,
 // oranje en rood — die zijn al van de beoordelingen.
 const DAY_COLORS = { 1: '#38bdf8', 2: '#2dd4bf', 3: '#818cf8' }
@@ -143,6 +138,13 @@ const state = {
 }
 
 const $app = () => document.getElementById('app')
+
+// Na de staat, want deze helper leest hem. Stond hij erboven, dan was `state`
+// bij de eerste aanroep nog niet gedeclareerd (temporal dead zone).
+function editionOption(id) {
+  const options = (state.data && state.data.edition && state.data.edition.options) || []
+  return options.find((o) => o.id === id) || null
+}
 
 /* ------------------------------- boot ------------------------------------ */
 

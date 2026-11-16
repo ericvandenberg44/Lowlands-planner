@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dropOp, queueSummary, shouldRetry, upsertOp } from '../public/queue.js'
+import { earlyReferences } from '../scripts/declaration-order.mjs'
 
 test('de wachtrij houdt één regel per act bij en de laatste invoer wint', () => {
   let list = []
@@ -40,6 +41,31 @@ test('de wachtrij-sleutel staat klaar voordat de startcode hem leest', () => {
   assert.ok(key > -1, 'QUEUE_KEY staat in app.js')
   assert.ok(boot > -1, 'de startcode leest de wachtrij')
   assert.ok(key < boot, 'QUEUE_KEY moet vóór de startcode staan')
+})
+
+test('geen enkele top-level declaratie wordt gebruikt voordat hij bestaat', () => {
+  // Dezelfde soort fout als hierboven, maar dan voor het hele bestand: een
+  // const/let/class die pas verderop staat terwijl code erboven hem al leest.
+  const src = readFileSync('public/app.js', 'utf8')
+  const hits = earlyReferences(src)
+  const report = hits
+    .map((h) => `regel ${h.usedOnLine} gebruikt ${h.name} (${h.kind}, gedeclareerd op regel ${h.declaredOnLine})`)
+    .join('; ')
+  assert.deepEqual(hits, [], `declaratie volgt gebruik: ${report}`)
+})
+
+test('de controle ziet een gebruik vóór de declaratie, ook binnen een template', () => {
+  const sample = [
+    'const eerste = 1',
+    'const tekst = "later"',
+    'const tpl = `tekst later ${eerste} en ${later}`',
+    '// later in een comment',
+    'function gebruik() { return later + 1 }',
+    'console.log(obj.later)',
+    'const later = 2',
+  ].join('\n')
+  const hits = earlyReferences(sample).map((hit) => `${hit.usedOnLine}:${hit.name}`)
+  assert.deepEqual(hits, ['3:later', '5:later'], 'tekst in strings, comments en eigenschappen telt niet mee')
 })
 
 test('de teller splitst de wachtrij naar soort', () => {
