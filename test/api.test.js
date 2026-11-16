@@ -440,6 +440,13 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(clockRow.meters, 650, 'de app bewaart de afstand die bij 3 km/u bij die tijd hoort')
   assert.equal(clockRow.source, 'klok', 'een klokmeting blijft herkenbaar als eigen meting')
 
+  const claim = await call('/api/walks/claim', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(claim.status, 200)
+  assert.equal((await state('u1')).canImportWalks, true, 'de eigenaar ziet de import')
+  assert.equal((await state('u2')).canImportWalks, false, 'de ander ziet de import niet')
+  const stealClaim = await call('/api/walks/claim', { user: 'u2', method: 'POST', body: {} })
+  assert.equal(stealClaim.status, 403, 'de import is van één account en niet over te nemen')
+
   const walk = await call('/api/walks', {
     user: 'u1',
     method: 'POST',
@@ -457,6 +464,12 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(gpxRoute.source, 'gpx')
   const partnerState = await state('u2')
   assert.equal((partnerState.walks || []).length, 0, 'de ander ziet jouw wandelingen niet')
+  const foreignImport = await call('/api/walks', {
+    user: 'u2',
+    method: 'POST',
+    body: { from: 'alpha', to: 'india', seconds: 760, meters: 610, startedAt: '2026-08-21T21:12:05.000Z' },
+  })
+  assert.equal(foreignImport.status, 403, 'de ander kan geen wandeling toevoegen, ook niet via de api')
   const tooShort = await call('/api/walks', {
     user: 'u1',
     method: 'POST',

@@ -2320,6 +2320,9 @@ function walkWhen(iso) {
 // de browser uitgelezen: alleen tijd en afstand gaan naar de gedeelde database,
 // het spoor blijft op het toestel.
 function gpxImportView() {
+  // Alleen voor het account dat de import heeft geclaimd; de server beslist dat
+  // op account-id, niet op naam, en weigert het importeren van een ander.
+  if (!state.data.canImportWalks) return ''
   const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
   const options = (selected) =>
     stages
@@ -2360,7 +2363,7 @@ function gpxImportView() {
   return `
     <div class="walk-import">
       <p class="label" style="margin-top:14px">Strava-wandeling</p>
-      <p class="hint" style="margin-top:0">Exporteer in Strava een wandeling als GPX (op strava.com: de drie puntjes bij de activiteit → Export GPX) en kies het bestand hier. De app leest de tijd en de afstand eruit; het spoor zelf blijft op je toestel. Alleen jouw wandelingen staan hier — Guusje ziet de hare.</p>
+      <p class="hint" style="margin-top:0">Exporteer in Strava een wandeling als GPX (op strava.com: de drie puntjes bij de activiteit → Export GPX) en kies het bestand hier. De app leest de tijd en de afstand eruit; het spoor zelf blijft op je toestel. Deze import staat op jouw account.</p>
       <input class="field" type="file" id="walk-gpx" accept=".gpx,application/gpx+xml,text/xml" />
       ${preview}
       ${

@@ -303,6 +303,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
     if (path === '/api/walks' && request.method === 'POST') return await addWalk(env, user, await body(request))
+    if (path === '/api/walks/claim' && request.method === 'POST') return await claimWalks(env, user)
     if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
     if (path === '/api/routes/calibrate' && request.method === 'POST') return await calibrateRoutes(env, user)
     if (path === '/api/routes/position' && request.method === 'POST') return await calibratePosition(env, user, await body(request))
@@ -358,6 +359,7 @@ async function getState(env, user) {
   const walks = await env.DB.prepare('SELECT * FROM walks WHERE user_id = ? ORDER BY started_at DESC LIMIT 60')
     .bind(user.sub)
     .all()
+  const importOwner = await walksOwner(env)
 
   const options = []
   for (const edition of Object.values(EDITIONS)) {
@@ -397,6 +399,8 @@ async function getState(env, user) {
       notes: notes.results || [],
       routes: routes.results || [],
       walks: walks.results || [],
+      // Wie de Strava-import mag gebruiken: één account, vastgelegd als id.
+      canImportWalks: Boolean(importOwner) && importOwner === user.sub,
       tips: tips.results || [],
       changes: (changes.results || []).map((c) => ({ ...c, isNew: Number(c.id) > lastSeen })),
       news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
@@ -548,6 +552,31 @@ async function setRoute(env, user, data) {
   return json({ ok: true, id, minutes, meters })
 }
 
+// Wie mag wandelingen importeren? Dat staat vast in de database als account-id,
+// niet als naam: een naam kun je wijzigen, een account-id niet. De eerste die
+// claimt is de eigenaar; daarna kan alleen dat account importeren, ook als een
+// ander de knop zou vinden.
+async function walksOwner(env) {
+  const stored = await setting(env, 'walks_owner')
+  if (stored) return stored
+  // Nog niemand geclaimd: de eigenaar is het account dat als eerste bij het huis
+  // kwam, en dat leggen we meteen vast. Een account-id verandert niet; een naam
+  // kan iedereen aanpassen. Wie later binnenkomt, kan het niet overnemen.
+  const first = await env.DB.prepare('SELECT id FROM users ORDER BY joined_at, id LIMIT 1').first()
+  if (!first || !first.id) return null
+  await setSetting(env, 'walks_owner', first.id)
+  return first.id
+}
+
+async function claimWalks(env, user) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+  const current = await walksOwner(env)
+  if (current && current !== user.sub) return json({ error: 'De import hoort al bij een ander account' }, 403)
+  await setSetting(env, 'walks_owner', user.sub)
+  return json({ ok: true, owner: user.sub })
+}
+
 // Een gelopen wandeling uit een gps-bestand (Strava of een andere app). De app
 // leest thuis tijd en afstand uit de GPX; hier komt alleen de samenvatting
 // binnen. De tijd gaat als eigen meting de overstap in, net als de loopklok, en
@@ -555,6 +584,7 @@ async function setRoute(env, user, data) {
 async function addWalk(env, user, data) {
   const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
   if (!me) return json({ error: 'Join required' }, 403)
+  if ((await walksOwner(env)) !== user.sub) return json({ error: 'De import hoort bij een ander account' }, 403)
 
   const from = String(data.from || '')
   const to = String(data.to || '')
