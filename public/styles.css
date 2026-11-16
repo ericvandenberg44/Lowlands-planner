@@ -2150,3 +2150,8 @@ textarea.notitie {
   cursor: pointer;
 }
 .queue-badge span { font-size: 10px; opacity: 0.8; }
+
+/* Vertrekadvies onder "Hierna": weg om HH:MM, met de looptijd erbij. */
+.leave-line { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.leave-line.soon { color: var(--text); }
+.leave-line.late { color: var(--pink); font-weight: 600; }

@@ -1,6 +1,7 @@
 // Lowlands Planner — client
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
 import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
+import { leavePlan, routeMetersBetween, travelMinutes } from './leave.js'
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -552,10 +553,15 @@ function liveCard() {
     }
     ${
       next
-        ? `<div class="live-next ${minutes != null && minutes <= 30 ? 'soon' : ''}">
+        ? (() => {
+            const dep = departureFor(next, now)
+            const soon = dep && dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''
+            return `<div class="live-next ${soon}">
             <span class="label">Hierna · over ${minutes} min</span>
             <b>${esc(next.name)}</b> <span class="hint">${esc(stageName(next.stage_id))} · ${fmt(next.start_min)}</span>
+            ${departureLine(next, now)}
           </div>`
+          })()
         : ''
     }
   </div>`
@@ -1194,20 +1200,69 @@ function pauseFollow() {
   }
 }
 
-// Waarschuwing als een gekozen optreden bijna begint: in de app én als
-// systeemmelding, als je daar toestemming voor hebt gegeven.
+// Waarschuwing om weg te gaan naar je volgende gekozen optreden: in de app én
+// als systeemmelding, als je daar toestemming voor hebt gegeven. De looptijd is
+// de afstand tussen het podium waar je nu staat en het volgende podium.
 const NOTIFIED_KEY = 'll27:notified'
+const FALLBACK_TRAVEL = 15 // zonder vorige plek: reken op een kwartier lopen
+
+function pickedAct(a) {
+  return (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4
+}
+
+// Waar je vandaan komt: het laatst gekozen optreden dat al begon.
+function currentStageAct(now) {
+  return (
+    scheduled()
+      .filter((a) => a.day === now.day && pickedAct(a) && a.start_min <= now.minute)
+      .sort(byStart)
+      .pop() || null
+  )
+}
+
+function departureFor(next, now) {
+  if (!next || !now) return null
+  const from = currentStageAct(now)
+  const meters = from ? routeMetersBetween(state.data.routes, from.stage_id, next.stage_id) : null
+  const travel = meters == null ? FALLBACK_TRAVEL : travelMinutes(meters)
+  const plan = leavePlan({ nowMinute: now.minute, startMinute: next.start_min, travel })
+  if (!plan) return null
+  return { from, meters, travel, plan, estimated: meters == null }
+}
+
+function nextPicked(now) {
+  return (
+    scheduled()
+      .filter((a) => a.day === now.day && a.start_min > now.minute && pickedAct(a))
+      .sort(byStart)[0] || null
+  )
+}
+
+function departureWalk(dep, next) {
+  if (dep.from && dep.from.stage_id === next.stage_id) return 'je hoeft niet te lopen'
+  if (dep.estimated) return `${dep.travel} min lopen (geschat)`
+  return `${dep.travel} min lopen vanaf ${esc(stageName(dep.from.stage_id))}`
+}
+
+// "Weg om 21:18 — 12 min lopen vanaf Alpha", of "Nu weg" als het zover is.
+function departureLine(next, now) {
+  const dep = departureFor(next, now)
+  if (!dep) return ''
+  const walk = departureWalk(dep, next)
+  if (dep.plan.late) return `<div class="leave-line late">Nu weg — ${walk}</div>`
+  const soon = dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''
+  return `<div class="leave-line ${soon}">Weg om ${fmt(Math.max(0, dep.plan.leaveAt))} — ${walk}</div>`
+}
+
 function checkNearStart() {
   if (!state.data) return
   const now = nowInfo()
   if (!now) return
-  const next = scheduled()
-    .filter((a) => a.day === now.day && a.start_min > now.minute)
-    .filter((a) => (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4)
-    .sort(byStart)[0]
+  const next = nextPicked(now)
   if (!next) return
-  const minutes = next.start_min - now.minute
-  if (minutes > 30) return
+  const dep = departureFor(next, now)
+  // Pas waarschuwen als je echt moet lopen, niet al een half uur vooraf.
+  if (!dep || !dep.plan.late) return
   let seen = {}
   try {
     seen = JSON.parse(localStorage.getItem(NOTIFIED_KEY) || '{}')
@@ -1217,8 +1272,9 @@ function checkNearStart() {
   if (seen[next.id] === todayISO()) return
   seen[next.id] = todayISO()
   localStorage.setItem(NOTIFIED_KEY, JSON.stringify(seen))
-  toast(`${next.name} begint over ${minutes} min`)
-  systemNotification('Lowlands Planner', `${next.name} begint over ${minutes} minuten (${fmt(next.start_min)})`, next.id)
+  const walk = departureWalk(dep, next)
+  toast(`Nu weg naar ${next.name} · ${walk}`)
+  systemNotification('Tijd om te gaan', `${next.name} begint ${fmt(next.start_min)} · ${walk}`, next.id)
 }
 
 function actRow(act, showDay = false, extraClass = '') {
@@ -1755,7 +1811,7 @@ function instellingenView() {
 
     <div class="section-title"><b>Meldingen</b> · tips en volgende optreden</div>
     <div class="card">
-      <p class="hint" style="margin-top:0">Krijg een melding als Guusje je tipt, en als je volgende gekozen optreden binnen 30 minuten begint. Tik je op de melding, dan opent de app bij die artiest. De app moet daarvoor open staan of op de achtergrond draaien; zonder toestemming zie je alleen de waarschuwing in de app zelf.</p>
+      <p class="hint" style="margin-top:0">Krijg een melding als Guusje je tipt, en wanneer je weg moet naar je volgende gekozen optreden: de app rekent met de loopafstand van het podium waar je nu staat naar dat podium (3 km/u, dus 50 meter per minuut). Je hoort het op het moment dat je moet vertrekken, niet een half uur vooraf. Tik je op de melding, dan opent de app bij die artiest. De app moet daarvoor open staan of op de achtergrond draaien; zonder toestemming zie je alleen de waarschuwing in de app zelf.</p>
       <button class="btn ghost" data-act="notify">Meldingen aanzetten</button>
     </div>
 
