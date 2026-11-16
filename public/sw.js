@@ -1,6 +1,6 @@
 // Service worker: app-shell uit cache, API altijd live.
-const CACHE = 'll27-v64'
-const SHELL = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/styles.css', '/manifest.webmanifest', '/logo.svg', '/icon-192.png', '/icon-180.png', '/artist-info.json', '/plattegrond-2026.jpg']
+const CACHE = 'll27-v65'
+const SHELL = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/geofix.js', '/styles.css', '/manifest.webmanifest', '/logo.svg', '/icon-192.png', '/icon-180.png', '/artist-info.json', '/plattegrond-2026.jpg']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -27,7 +27,7 @@ self.addEventListener('activate', (event) => {
 // netwerk niet binnen twee seconden, dan valt hij terug op de cache, zodat de
 // app op het terrein zonder bereik gewoon opent. Beelden en data mogen meteen
 // uit de cache komen.
-const SHELL_PATHS = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/styles.css']
+const SHELL_PATHS = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/geofix.js', '/styles.css']
 
 function keepInCache(request, response) {
   if (response && response.ok) {

@@ -5,6 +5,7 @@ import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
+import { accuracyText, GEO_POINTS_KEY, mergePointStore, readFix, straightLineMeters } from './geofix.js'
 import {
   clockText,
   measuredMinutes,
@@ -139,6 +140,8 @@ const state = {
   positionResult: null,
   queue: [],
   walk: null,
+  walkFix: {},
+  geoPoints: {},
   walkConfirm: null,
   gpx: null,
   flushing: false,
@@ -168,6 +171,7 @@ function editionOption(id) {
 
 state.queue = loadQueue()
 state.walk = loadWalk()
+state.geoPoints = loadGeoPoints()
 walkClockTick()
 loadCache()
 render()
@@ -2456,6 +2460,84 @@ function persistWalk() {
   }
 }
 
+function loadGeoPoints() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(GEO_POINTS_KEY) || '{}')
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  } catch {
+    return {}
+  }
+}
+
+function geoPoint(stageId) {
+  return (state.geoPoints && state.geoPoints[stageId]) || null
+}
+
+// Eén gps-meting vastleggen bij de plek waar je staat. Eén meting per keer: dat
+// kost bijna geen accu, en de kloktijd blijft de meting. De meting verfijnt het
+// punt van dat podium; dezelfde plek wordt dus bij elke check-in beter.
+function captureFix(stageId, side) {
+  if (!stageId) return
+  const set = (entry) => {
+    state.walkFix = { ...(state.walkFix || {}), [side]: entry }
+    render({ keepScroll: true })
+    walkClockTick()
+  }
+  const point = geoPoint(stageId)
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    set({ status: 'unavailable', point })
+    return
+  }
+  set({ status: 'pending', point })
+
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      const fix = readFix(position)
+      if (!fix) {
+        set({ status: 'unusable', point: geoPoint(stageId) })
+        return
+      }
+      const merged = mergePointStore(state.geoPoints, stageId, fix)
+      if (merged.store !== state.geoPoints) {
+        state.geoPoints = merged.store
+        try {
+          localStorage.setItem(GEO_POINTS_KEY, JSON.stringify(merged.store))
+        } catch {
+          // Zonder opslag geldt het punt zolang de app open is.
+        }
+      }
+      set({ status: 'ok', point: merged.point || geoPoint(stageId), applied: merged.applied, reason: merged.reason })
+    },
+    (error) => {
+      set({ status: error && error.code === 1 ? 'denied' : 'failed', point: geoPoint(stageId) })
+    },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+  )
+}
+
+// Wat er over de check-in te zeggen valt: de nauwkeurigheid, en eerlijk wat er
+// gebeurde als er geen bruikbare gps was.
+function walkFixLine(side, stageId) {
+  const entry = (state.walkFix || {})[side]
+  if (!entry) return ''
+  const place = esc(stageName(stageId))
+  if (entry.status === 'pending') return `<p class="hint walk-fix">gps zoeken bij ${place}…</p>`
+  if (entry.status === 'denied') {
+    return `<p class="hint walk-fix">geen gps bij ${place}: je hebt locatie niet toegestaan. De tijd telt gewoon.</p>`
+  }
+  if (entry.status === 'unavailable') {
+    return `<p class="hint walk-fix">dit toestel geeft geen gps. De tijd telt gewoon.</p>`
+  }
+  if (entry.status === 'unusable' || entry.status === 'failed') {
+    return `<p class="hint walk-fix">gps bij ${place} was te onnauwkeurig om te bewaren. De tijd telt gewoon.</p>`
+  }
+  if (!entry.point) return ''
+  const times = Number(entry.point.fixes) > 1 ? ` · ${Number(entry.point.fixes)}× gemeten` : ''
+  const note = entry.applied === false && entry.reason === 'te-ver' ? ' · meting lag te ver weg, punt bleef staan' : ''
+  return `<p class="hint walk-fix">check-in ${place} · ${esc(accuracyText(entry.point.accuracy))}${times}${note}</p>`
+}
+
 // De teller in beeld blijft tikken zonder de hele pagina opnieuw te bouwen.
 function walkClockTick() {
   if (walkClockTimer || !state.walk || state.walk.stoppedAt != null) return
@@ -2479,11 +2561,21 @@ function walkClockView() {
   const walk = state.walk
 
   if (!walk) {
+    const known = stages.filter((s) => geoPoint(s.id))
+    // Wat we al van de plekken weten, zodat je ziet dat een nieuwe check-in het
+    // punt verfijnt in plaats van opnieuw te beginnen.
+    const knownText = known.length
+      ? `Check-ins op dit toestel: ${known
+          .slice(0, 4)
+          .map((s) => `${esc(s.name)} ${esc(accuracyText(geoPoint(s.id).accuracy))}`)
+          .join(' · ')}${known.length > 4 ? ` · en ${known.length - 4} meer` : ''}. De gps legt de plek vast; de tijd die je klokt blijft de meting.`
+      : 'Bij start en aankomst vraagt de app één gps-meting: dat kost bijna geen accu en legt de plek van het podium vast. De tijd die je klokt blijft de meting.'
     return `
       <div class="filter-row" style="gap:8px;flex-wrap:wrap">
         <select class="field" id="walk-from"><option value="">Vanaf welk podium…</option>${options(null)}</select>
         <button class="btn" data-act="walk-start">Start lopen</button>
-      </div>`
+      </div>
+      <p class="hint" style="margin:6px 0 0">${knownText}</p>`
   }
 
   const seconds = walkSeconds(walk)
@@ -2491,6 +2583,7 @@ function walkClockView() {
     return `
       <div class="walk-clock running">
         <div class="walk-clock-line"><b>${esc(stageName(walk.from))}</b> · onderweg <span class="walk-elapsed" id="walk-elapsed">${clockText(seconds)}</span></div>
+        ${walkFixLine('from', walk.from)}
         <select class="field" id="walk-to"><option value="">Waar kom je aan…</option>${options(null)}</select>
         <div class="filter-row" style="gap:8px;flex-wrap:wrap">
           <button class="btn" data-act="walk-stop">Aankomst — stop</button>
@@ -2500,6 +2593,9 @@ function walkClockView() {
   }
 
   const minutes = measuredMinutes(seconds)
+  const fromPoint = geoPoint(walk.from)
+  const toPoint = geoPoint(walk.to)
+  const crowFlies = fromPoint && toPoint ? straightLineMeters(fromPoint, toPoint) : null
   return `
     <div class="walk-clock done">
       <div class="walk-clock-line"><b>${esc(stageName(walk.from))} → ${esc(stageName(walk.to))}</b> · ${clockText(seconds)}</div>
@@ -2508,6 +2604,13 @@ function walkClockView() {
           ? 'Dat is te kort om als looptijd te bewaren. Meet opnieuw met de klok.'
           : `Dat is ${minutes} min lopen — bewaar het als eigen meting van deze overstap.`
       }</p>
+      ${walkFixLine('from', walk.from)}
+      ${walkFixLine('to', walk.to)}
+      ${
+        crowFlies == null
+          ? ''
+          : `<p class="hint walk-fix">Hemelsbreed ${crowFlies} m tussen de twee check-ins — dat is niet de gelopen route, dus de looptijd hierboven blijft de meting.</p>`
+      }
       <div class="filter-row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         ${minutes == null ? '' : `<button class="btn" data-act="walk-save">Bewaar ${minutes} min</button>`}
         <button class="btn ghost" data-act="walk-cancel">Weggooien</button>
@@ -2814,9 +2917,11 @@ document.addEventListener('click', async (event) => {
     if (!from) return toast('Kies eerst het podium waar je weggaat')
     state.walk = startWalk(from, Date.now())
     if (!state.walk) return toast('Klok starten mislukt')
+    state.walkFix = {}
     persistWalk()
     walkClockTick()
-    render({ keepScroll: true })
+    // De fix komt op de achtergrond binnen; de klok wacht daar niet op.
+    captureFix(from, 'from')
     toast('Klok loopt — tik op Aankomst bij het volgende podium')
     return
   }
@@ -2828,7 +2933,7 @@ document.addEventListener('click', async (event) => {
     if (!stopped) return toast('Kies een ander podium dan waar je wegging')
     state.walk = stopped
     persistWalk()
-    render({ keepScroll: true })
+    captureFix(to, 'to')
     return
   }
 
@@ -2904,6 +3009,7 @@ document.addEventListener('click', async (event) => {
 
   if (act === 'walk-cancel') {
     state.walk = null
+    state.walkFix = {}
     persistWalk()
     render({ keepScroll: true })
     return
