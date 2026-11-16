@@ -102,6 +102,7 @@ const state = {
   query: '',
   sheetActId: null,
   lastSync: null,
+  newsFetchedAt: null,
   busy: false,
   preview: null,
   offline: false,
@@ -225,6 +226,7 @@ async function fetchState(silent = false) {
     state.authRequired = false
     state.offline = false
     state.lastSync = new Date()
+    state.newsFetchedAt = new Date()
     if (!data.me) {
       render()
       return
@@ -482,6 +484,8 @@ function dashboardView() {
 
   return `
     ${brandHero()}
+    <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
+    ${nieuwsView()}
     ${liveCard()}
     ${tipsCard()}
     <div class="stat-strip">
@@ -490,8 +494,6 @@ function dashboardView() {
       <span><b>${unrated}</b> Nog niet</span>
       <span><b>${differ}</b> Verschil</span>
     </div>
-    <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
-    ${nieuwsView()}
   `
 }
 
@@ -1272,6 +1274,11 @@ function nieuwsView() {
         .join('')}
     </div>
 
+    <div class="news-fresh">
+      <span class="hint" style="margin:0">${newsFreshness(items)}</span>
+      <button class="chip" style="padding:4px 10px;font-size:12px" data-act="news-refresh">Ververs</button>
+    </div>
+
     <div class="card" style="margin-top:12px">
       <b>Nieuws of gerucht?</b>
       <p class="hint" style="margin:6px 0 0">
@@ -1289,6 +1296,18 @@ function nieuwsView() {
     ${state.newsForm ? newsFormView() : ''}
     ${list.length ? list.map(newsCard).join('') : `<div class="empty">Nog geen berichten in deze filter.</div>`}
   `
+}
+
+// Hoe vers is het nieuws? Laat de datum van het nieuwste bericht zien, hoe oud
+// dat is en wanneer de app het voor het laatst bij de server ophaalde. Zo zie je
+// meteen of er niets nieuws is of dat het ophalen niet lukte.
+function newsFreshness(items) {
+  const newest = items.length ? String(items[0].published_at || items[0].created_at || '').slice(0, 10) : ''
+  if (!newest) return 'Nog geen berichten opgehaald.'
+  const age = Math.floor((Date.now() - new Date(newest + 'T12:00:00Z').getTime()) / 86400000)
+  const fetched = state.newsFetchedAt ? ` · opgehaald ${timeAgo(state.newsFetchedAt)}` : ''
+  const ageText = age > 0 ? `, ${age} ${age === 1 ? 'dag' : 'dagen'} oud` : ', van vandaag'
+  return `Nieuwste bericht ${esc(newsDate(newest) + ageText)}${fetched}`
 }
 
 // De bel: alleen meldingen van de ander, en alleen zolang je ze niet hebt gezien.
@@ -2485,6 +2504,12 @@ document.addEventListener('click', async (event) => {
     if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
     await fetchState(true)
     toast(important ? 'Waarschuwing verstuurd' : 'Waarschuwing ingetrokken')
+    return
+  }
+
+  if (act === 'news-refresh') {
+    await fetchState(true)
+    toast(state.offline ? 'Geen verbinding — je ziet het laatst opgehaalde nieuws' : 'Nieuws bijgewerkt')
     return
   }
 

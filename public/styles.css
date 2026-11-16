@@ -2048,6 +2048,15 @@ textarea.notitie {
   font-size: 10px;
 }
 
+/* Versheid van het nieuws: nieuwste datum links, verversen rechts. */
+.news-fresh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+}
+
 /* Herkomst van een loopafstand: gestippeld betekent berekend uit de plattegrond,
    effen betekent zelf gemeten. Bewust geen nieuwe kleur: de beoordelingskleuren
    blijven voor beoordelingen. */
