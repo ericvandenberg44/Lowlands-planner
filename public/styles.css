@@ -84,6 +84,24 @@ a {
   gap: 10px;
 }
 
+/* Terugknop in de balk: verschijnt zodra je via de app op een andere pagina
+   bent gekomen, zodat je ook zonder systeemknop terug kunt. */
+.back-btn {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  margin-left: -6px;
+  border-radius: 10px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .brand {
   display: flex;
   flex-direction: column;

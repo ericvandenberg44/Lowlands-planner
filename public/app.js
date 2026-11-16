@@ -114,6 +114,7 @@ const state = {
   artStage: 'alles',
   routeCheck: null,
   scaleResult: null,
+  prev: null,
   schemaFilter: 'alles',
   scrollToNow: false,
   follow: true,
@@ -184,6 +185,7 @@ if ('serviceWorker' in navigator) {
     const data = event.data || {}
     if (data.type === 'open-act' && data.actId) {
       state.sheetActId = data.actId
+      state.prev = state.tab
       pushUi()
       render()
     }
@@ -337,6 +339,11 @@ function topbarView(unread) {
   return `
     <header class="topbar">
       <div class="topbar-row">
+        ${
+          canGoBack()
+            ? '<button class="back-btn" data-act="back" aria-label="Terug naar de vorige pagina">‹</button>'
+            : ''
+        }
         <div class="brand">
           <div class="brand-line">
             <img class="brand-mark" src="/logo.svg" alt="" width="26" height="26" />
@@ -1946,7 +1953,18 @@ async function copyText(text) {
 // Wat er nu op het scherm staat, als geschiedenisstap. De scrollpositie gaat
 // mee, zodat terugkeren naar een tab je niet naar boven gooit.
 function uiEntry() {
-  return { ll27: 1, tab: state.tab, act: state.sheetActId || null, scroll: Math.round(window.scrollY || 0) }
+  return {
+    ll27: 1,
+    tab: state.tab,
+    act: state.sheetActId || null,
+    scroll: Math.round(window.scrollY || 0),
+    prev: state.prev || null,
+  }
+}
+
+// Is er een vorige stap in de app? Dan tonen we de terugknop in de balk.
+function canGoBack() {
+  return Boolean(history.state && history.state.ll27 && history.state.prev)
 }
 
 function pushUi() {
@@ -2214,6 +2232,7 @@ document.addEventListener('click', async (event) => {
   if (act === 'tab') {
     const nextTab = target.dataset.tab
     const changed = nextTab !== state.tab || Boolean(state.sheetActId)
+    if (changed) state.prev = state.tab
     state.tab = nextTab
     state.sheetActId = null
     state.noteDraft = null
@@ -2481,6 +2500,7 @@ document.addEventListener('click', async (event) => {
   if (act === 'open') {
     const actId = target.dataset.id
     state.sheetActId = actId
+    state.prev = state.tab
     pushUi()
     state.noteDraft = null
     state.tipDraft = null
@@ -2489,6 +2509,19 @@ document.addEventListener('click', async (event) => {
     }
     render()
     post('/api/tip/read', { actId })
+    return
+  }
+
+  if (act === 'back') {
+    if (history.state && history.state.ll27 && history.state.prev) {
+      history.back()
+      return
+    }
+    state.sheetActId = null
+    state.tab = 'dashboard'
+    state.prev = null
+    render()
+    window.scrollTo({ top: 0 })
     return
   }
 
