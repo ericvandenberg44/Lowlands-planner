@@ -30,5 +30,46 @@ export function queueSummary(list) {
     ratings: ops.filter((op) => op.type === 'rating').length,
     choices: ops.filter((op) => op.type === 'choice').length,
     notes: ops.filter((op) => op.type === 'note').length,
+    walks: ops.filter((op) => op.type === 'walk').length,
+    routes: ops.filter((op) => op.type === 'route').length,
   }
+}
+
+// Een wandeling uit een gps-bestand in de wachtrij. De sleutel komt uit het
+// bestand zelf (begin, duur, afstand): hetzelfde bestand twee keer importeren
+// zet dus geen tweede regel in de wachtrij.
+export function walkKey(payload) {
+  return `walk:${payload.startedAt}|${payload.seconds}|${payload.meters}`
+}
+
+export function walkOp(payload) {
+  return { key: walkKey(payload), type: 'walk', url: '/api/walks', payload }
+}
+
+// Een klokmeting van een overstap. De sleutel is het podepaar, zodat een
+// bijgestelde tijd de eerdere verving in plaats van allebei te versturen.
+export function routeOp(payload) {
+  const id = [payload.from, payload.to].sort().join('|')
+  return { key: `route:${id}`, type: 'route', url: '/api/route', payload }
+}
+
+export function walkRemoveOp(id) {
+  return { key: `walk-remove:${id}`, type: 'walk-remove', url: '/api/walks/remove', payload: { id } }
+}
+
+// De wandelingen die nog niet verzonden zijn, als rijen zoals de server ze zou
+// teruggeven. Zo kloppen het totaal en de geschiedenis meteen, ook zonder
+// bereik, en zie je aan `pending` dat ze nog onderweg zijn.
+export function pendingWalks(list) {
+  return (list || [])
+    .filter((op) => op && op.type === 'walk' && op.payload)
+    .map((op) => ({
+      id: op.key,
+      from_stage: op.payload.from,
+      to_stage: op.payload.to,
+      meters: Number(op.payload.meters) || 0,
+      seconds: Number(op.payload.seconds) || 0,
+      started_at: op.payload.startedAt,
+      pending: true,
+    }))
 }

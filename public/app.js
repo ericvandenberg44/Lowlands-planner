@@ -1,6 +1,15 @@
 // Lowlands Planner — client
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
-import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
+import {
+  dropOp,
+  pendingWalks,
+  queueSummary,
+  routeOp,
+  shouldRetry,
+  upsertOp,
+  walkOp,
+  walkRemoveOp,
+} from './queue.js'
 import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
@@ -252,6 +261,12 @@ function loadCache() {
       state.data = cached
       applyQueueToState()
       state.offline = true
+      // Van wanneer is deze stand? Zonder die tijd zou de app net doen alsof
+      // hij net ververst is, en dat is precies de leugen die je op het terrein
+      // niet wilt.
+      const at = localStorage.getItem('ll27:state-at')
+      const when = at ? new Date(at) : null
+      state.lastSync = when && !Number.isNaN(when.getTime()) ? when : null
       DAYS = buildDays(cached.festival)
       state.day = defaultDay(cached)
     }
@@ -259,6 +274,7 @@ function loadCache() {
 }
 
 async function fetchState(silent = false) {
+  state.syncing = true
   try {
     const res = await fetch('/api/state', { headers: { accept: 'application/json' } })
     if (res.status === 401) {
@@ -285,6 +301,7 @@ async function fetchState(silent = false) {
     }
     state.day = defaultDay(data)
     localStorage.setItem('ll27:state', JSON.stringify(data))
+    localStorage.setItem('ll27:state-at', new Date().toISOString())
     // Staat het detailpaneel open, dan niet opnieuw opbouwen: dan sprong de lijst
     // terug naar boven en raakte je de plek in je notitie kwijt. De verse data
     // staat klaar en verschijnt zodra je het paneel sluit.
@@ -293,6 +310,8 @@ async function fetchState(silent = false) {
   } catch (err) {
     state.offline = true
     if (!silent) render()
+  } finally {
+    state.syncing = false
   }
 }
 
@@ -385,7 +404,7 @@ function shellView() {
 
 function topbarView(unread) {
   const dotClass = state.offline ? 'dot stale' : 'dot'
-  const syncText = state.offline ? 'offline' : state.lastSync ? timeAgo(state.lastSync) : 'live'
+  const syncText = syncLabel()
   const partner = partnerName()
   const pending = state.data.edition && state.data.edition.pendingSwitch
   const alerts = unreadNewsAlerts()
@@ -2369,9 +2388,11 @@ function gpxImportView() {
         .map(
           (w) =>
             `<li><span>${esc(stageName(w.from_stage))} → ${esc(stageName(w.to_stage))} · ${esc(walkWhen(w.started_at))}</span><b>${Math.max(1, Math.round(Number(w.seconds) / 60))} min · ${kmText(w.meters)}</b> ${
-              state.walkConfirm === w.id
-                ? `<button class="chip danger" data-act="walk-remove" data-id="${esc(w.id)}">Weg ermee</button> <button class="chip" data-act="walk-remove-cancel">Nee</button>`
-                : `<button class="chip" data-act="walk-ask" data-id="${esc(w.id)}" aria-label="Wandeling verwijderen">✕</button>`
+              w.pending
+                ? `<span class="tag">wachtrij</span> <button class="chip" data-act="walk-queue-drop" data-key="${esc(w.id)}" aria-label="Uit de wachtrij halen">✕</button>`
+                : state.walkConfirm === w.id
+                  ? `<button class="chip danger" data-act="walk-remove" data-id="${esc(w.id)}">Weg ermee</button> <button class="chip" data-act="walk-remove-cancel">Nee</button>`
+                  : `<button class="chip" data-act="walk-ask" data-id="${esc(w.id)}" aria-label="Wandeling verwijderen">✕</button>`
             }</li>`,
         )
         .join('')}</ul>`
@@ -2689,6 +2710,18 @@ function shortDate(iso) {
   }
 }
 
+// Van wanneer is de stand die je ziet? Altijd bovenaan, ook zonder bereik: dan
+// weet je of je naar iets van een uur geleden kijkt.
+function syncLabel() {
+  // Bij de eerste keer laden is er nog geen stand; dan liegt "offline" ook.
+  if (!state.lastSync) return state.syncing ? 'laden…' : state.offline ? 'offline · nog geen stand' : 'laden…'
+  const at = new Date(state.lastSync)
+  if (Number.isNaN(at.getTime())) return state.offline ? 'offline' : 'live'
+  const p = (n) => String(n).padStart(2, '0')
+  const time = `${p(at.getHours())}:${p(at.getMinutes())}`
+  return state.offline ? `offline · stand van ${time}` : `stand van ${time}`
+}
+
 function timeAgo(date) {
   const diff = Math.round((Date.now() - date.getTime()) / 1000)
   if (diff < 45) return 'live'
@@ -2941,8 +2974,17 @@ document.addEventListener('click', async (event) => {
     const walk = state.walk
     const minutes = walk && walk.to ? measuredMinutes(walkSeconds(walk)) : null
     if (!walk || !walk.to || minutes == null) return toast('Geen geldige meting om te bewaren')
-    const res = await post('/api/route', { from: walk.from, to: walk.to, minutes, source: 'klok' })
-    if (!res || res.error) return toast(res && res.error ? res.error : 'Looptijd niet opgeslagen')
+    const payload = { from: walk.from, to: walk.to, minutes, source: 'klok' }
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/route', payload)
+    if (res && res.error) {
+      // Zonder bereik gaat de meting de wachtrij in; de klok is dan klaar.
+      if (!shouldRetry(res)) return toast(res.error)
+      state.walk = null
+      state.walkFix = {}
+      persistWalk()
+      enqueue(routeOp(payload))
+      return toast('Geen bereik — de looptijd staat in de wachtrij en telt al mee')
+    }
     state.walk = null
     persistWalk()
     await fetchState(true)
@@ -2956,15 +2998,19 @@ document.addEventListener('click', async (event) => {
     const from = (document.getElementById('gpx-from') || {}).value || ''
     const to = (document.getElementById('gpx-to') || {}).value || ''
     if (!from || !to || from === to) return toast('Kies het podium van vertrek en van aankomst')
-    const res = await post('/api/walks', {
-      from,
-      to,
-      seconds: gpx.seconds,
-      meters: gpx.meters,
-      startedAt: gpx.startedAt,
-    })
-    if (!res || res.error) return toast(res && res.error ? res.error : 'Wandeling niet opgeslagen')
+    const payload = { from, to, seconds: gpx.seconds, meters: gpx.meters, startedAt: gpx.startedAt }
     state.gpx = null
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/walks', payload)
+    if (res && res.error) {
+      // Offline importeren mag niet stil mislukken: de wandeling gaat dezelfde
+      // wachtrij in als een beoordeling en telt lokaal al mee.
+      if (!shouldRetry(res)) {
+        render({ keepScroll: true })
+        return toast(res.error)
+      }
+      enqueue(walkOp(payload))
+      return toast('Geen bereik — de wandeling staat in de wachtrij en telt al mee')
+    }
     await fetchState(true)
     // Hetzelfde bestand nog eens? Dan is er niets toegevoegd en niets overschreven.
     if (res.duplicate) return toast('Deze wandeling stond er al bij — niets dubbel geteld')
@@ -2984,12 +3030,26 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'walk-queue-drop') {
+    const key = String(target.dataset.key || '')
+    if (!key) return
+    state.queue = dropOp(state.queue, key)
+    persistQueue()
+    applyQueueToState()
+    render({ keepScroll: true })
+    return toast('Uit de wachtrij gehaald')
+  }
+
   if (act === 'walk-remove') {
     const id = Number(target.dataset.id)
     if (!id) return
     state.walkConfirm = null
-    const res = await post('/api/walks/remove', { id })
-    if (!res || res.error) return toast(res && res.error ? res.error : 'Verwijderen mislukt')
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/walks/remove', { id })
+    if (res && res.error) {
+      if (!shouldRetry(res)) return toast(res.error)
+      enqueue(walkRemoveOp(id))
+      return toast('Geen bereik — de wandeling gaat weg zodra er verbinding is')
+    }
     await fetchState(true)
     toast(
       res.route === 'kaart'
@@ -3480,6 +3540,39 @@ function applyQueueToState() {
       }
     }
   }
+
+  // Wandelingen en klokmetingen uit de wachtrij tellen meteen mee: zonder
+  // bereik zie je zo je totalen en je overstappen, ook al is er nog niets
+  // verzonden. De rijen met `pending` zijn precies die van de wachtrij.
+  const pending = pendingWalks(state.queue)
+  if (pending.length || (state.data.walks || []).some((w) => w.pending)) {
+    state.data.walks = (state.data.walks || []).filter((w) => !w.pending).concat(pending)
+  }
+  for (const op of state.queue) {
+    if (op.type === 'walk-remove') {
+      state.data.walks = (state.data.walks || []).filter((w) => String(w.id) !== String(op.payload.id))
+    }
+    if (op.type === 'route') {
+      const id = [op.payload.from, op.payload.to].sort().join('|')
+      const minutes = Math.max(1, Math.round(Number(op.payload.minutes) || 0))
+      const rows = state.data.routes || (state.data.routes = [])
+      const row = rows.find((r) => r.id === id)
+      if (row) {
+        row.minutes = minutes
+        row.meters = minutes * 50
+        row.source = 'klok'
+      } else {
+        rows.push({
+          id,
+          from_stage: op.payload.from,
+          to_stage: op.payload.to,
+          minutes,
+          meters: minutes * 50,
+          source: 'klok',
+        })
+      }
+    }
+  }
 }
 
 // Wegschrijven zodra het kan, oudste eerst. Stopt bij de eerste storing: dan
@@ -3550,6 +3643,10 @@ async function doJoin(code, name) {
   }
   await fetchState()
   toast('Welkom bij de planner')
+}
+
+function withoutNetwork() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
 async function post(url, payload) {

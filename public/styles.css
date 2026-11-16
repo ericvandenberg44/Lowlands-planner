@@ -127,6 +127,8 @@ a {
   font-size: 12px;
   color: var(--muted);
   flex: 0 0 auto;
+  /* "offline · stand van 21:14" moet op één regel blijven, ook op een smal scherm. */
+  white-space: nowrap;
 }
 
 .dot {

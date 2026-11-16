@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dropOp, queueSummary, shouldRetry, upsertOp } from '../public/queue.js'
+import {
+  dropOp,
+  pendingWalks,
+  queueSummary,
+  routeOp,
+  shouldRetry,
+  upsertOp,
+  walkKey,
+  walkOp,
+} from '../public/queue.js'
 import { earlyReferences } from '../scripts/declaration-order.mjs'
 
 test('de wachtrij houdt één regel per act bij en de laatste invoer wint', () => {
@@ -75,6 +84,56 @@ test('de teller splitst de wachtrij naar soort', () => {
     { type: 'choice', key: 'c' },
     { type: 'note', key: 'd' },
   ])
-  assert.deepEqual(summary, { count: 4, ratings: 2, choices: 1, notes: 1 })
-  assert.deepEqual(queueSummary(null), { count: 0, ratings: 0, choices: 0, notes: 0 })
+  assert.deepEqual(summary, { count: 4, ratings: 2, choices: 1, notes: 1, walks: 0, routes: 0 })
+  assert.deepEqual(queueSummary(null), { count: 0, ratings: 0, choices: 0, notes: 0, walks: 0, routes: 0 })
+  assert.deepEqual(
+    queueSummary([{ type: 'walk', key: 'a' }, { type: 'route', key: 'b' }, { type: 'walk-remove', key: 'c' }]),
+    { count: 3, ratings: 0, choices: 0, notes: 0, walks: 1, routes: 1 },
+  )
+})
+
+test('een wandeling gaat in dezelfde wachtrij, zonder dubbel te tellen', () => {
+  const walk = { from: 'alpha', to: 'bravo', seconds: 760, meters: 610, startedAt: '2026-08-21T21:12:05.000Z' }
+  const first = walkOp(walk)
+  assert.equal(first.type, 'walk')
+  assert.equal(first.url, '/api/walks')
+  assert.equal(first.key, walkKey(walk))
+
+  // Hetzelfde bestand twee keer: dezelfde sleutel, dus één regel.
+  let list = upsertOp([], first)
+  list = upsertOp(list, walkOp({ ...walk }))
+  assert.equal(list.length, 1, 'hetzelfde bestand staat er maar één keer in')
+
+  // Een andere wandeling is een andere regel.
+  list = upsertOp(list, walkOp({ ...walk, startedAt: '2026-08-22T18:00:00.000Z' }))
+  assert.equal(list.length, 2)
+
+  // En de klok is een ander onderwerp dan een bestand met dezelfde tijd.
+  list = upsertOp(list, routeOp({ from: 'bravo', to: 'alpha', minutes: 13, source: 'klok' }))
+  assert.equal(list.length, 3)
+  const route = list.find((op) => op.type === 'route')
+  assert.equal(route.key, 'route:alpha|bravo', 'het podepaar is de sleutel, ongeacht de looprichting')
+  assert.equal(route.url, '/api/route')
+})
+
+test('nog niet verzonden wandelingen tellen meteen mee in de stand', () => {
+  const ops = [
+    walkOp({ from: 'alpha', to: 'bravo', seconds: 760, meters: 610, startedAt: '2026-08-21T21:12:05.000Z' }),
+    { type: 'rating', key: 'rating:x', url: '/api/rating', payload: { actId: 'x', score: 4 } },
+    walkOp({ from: 'heineken', to: 'lima', seconds: 900, meters: 700, startedAt: '2026-08-22T18:00:00.000Z' }),
+  ]
+  const rows = pendingWalks(ops)
+  assert.equal(rows.length, 2, 'alleen wandelingen')
+  assert.deepEqual(rows[0], {
+    id: walkKey(ops[0].payload),
+    from_stage: 'alpha',
+    to_stage: 'bravo',
+    meters: 610,
+    seconds: 760,
+    started_at: '2026-08-21T21:12:05.000Z',
+    pending: true,
+  })
+  assert.equal(pendingWalks(null).length, 0)
+  // Onbruikbare getallen worden geen verzonnen afstand.
+  assert.equal(pendingWalks([{ type: 'walk', key: 'walk:x', payload: { from: 'a', to: 'b' } }])[0].meters, 0)
 })

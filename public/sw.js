@@ -1,5 +1,5 @@
 // Service worker: app-shell uit cache, API altijd live.
-const CACHE = 'll27-v65'
+const CACHE = 'll27-v66'
 const SHELL = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/geofix.js', '/styles.css', '/manifest.webmanifest', '/logo.svg', '/icon-192.png', '/icon-180.png', '/artist-info.json', '/plattegrond-2026.jpg']
 
 self.addEventListener('install', (event) => {
