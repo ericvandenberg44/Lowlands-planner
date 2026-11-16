@@ -527,20 +527,16 @@ function dashboardView() {
 // Wat speelt er nu, en wat is het eerstvolgende optreden dat jullie hebben
 // uitgekozen? Buiten de festivaldagen blijft dit een eerlijke vooruitblik.
 function liveCard() {
-  const now = nowInfo()
-  const acts = scheduled()
-  const picked = (a) => (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4
-  const current = now
-    ? acts.filter((a) => a.day === now.day && a.start_min <= now.minute && (a.end_min ?? a.start_min + 45) > now.minute)
-    : []
-  const next = now
-    ? acts.filter((a) => a.day === now.day && a.start_min > now.minute && picked(a)).sort(byStart)[0]
-    : acts.filter(picked).sort(byStart)[0]
-
   // Buiten de festivaldagen zeggen we niets op het dashboard; de uitleg staat
   // waar hij hoort: boven het schema zelf.
+  const now = nowInfo()
   if (!now) return ''
 
+  const current = scheduled().filter(
+    (a) => a.day === now.day && a.start_min <= now.minute && (a.end_min ?? a.start_min + 45) > now.minute,
+  )
+  const next = nextPicked(now)
+  const dep = departureFor(next, now)
   const minutes = next ? next.start_min - now.minute : null
   return `<div class="card live-card" style="margin-top:12px">
     <span class="label" style="margin-top:0">Nu · ${esc(DAYS[now.day - 1].long)} ${fmt(now.minute)}</span>
@@ -555,15 +551,11 @@ function liveCard() {
     }
     ${
       next
-        ? (() => {
-            const dep = departureFor(next, now)
-            const soon = dep && dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''
-            return `<div class="live-next ${soon}">
+        ? `<div class="live-next ${dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''}">
             <span class="label">Hierna · over ${minutes} min</span>
             <b>${esc(next.name)}</b> <span class="hint">${esc(stageName(next.stage_id))} · ${fmt(next.start_min)}</span>
-            ${departureLine(next, now)}
+            ${departureLine(dep)}
           </div>`
-          })()
         : ''
     }
   </div>`
@@ -1222,7 +1214,7 @@ function departureFor(next, now) {
   const travel = meters == null ? FALLBACK_TRAVEL : travelMinutes(meters)
   const plan = leavePlan({ nowMinute: now.minute, startMinute: next.start_min, travel })
   if (!plan) return null
-  return { from, meters, travel, plan, estimated: meters == null }
+  return { from, travel, plan, estimated: meters == null, sameStage: Boolean(from && from.stage_id === next.stage_id) }
 }
 
 function nextPicked(now) {
@@ -1233,17 +1225,16 @@ function nextPicked(now) {
   )
 }
 
-function departureWalk(dep, next) {
-  if (dep.from && dep.from.stage_id === next.stage_id) return 'je hoeft niet te lopen'
+function departureWalk(dep) {
+  if (dep.sameStage) return 'je hoeft niet te lopen'
   if (dep.estimated) return `${dep.travel} min lopen (geschat)`
   return `${dep.travel} min lopen vanaf ${esc(stageName(dep.from.stage_id))}`
 }
 
 // "Weg om 21:18 — 12 min lopen vanaf Alpha", of "Nu weg" als het zover is.
-function departureLine(next, now) {
-  const dep = departureFor(next, now)
+function departureLine(dep) {
   if (!dep) return ''
-  const walk = departureWalk(dep, next)
+  const walk = departureWalk(dep)
   if (dep.plan.late) return `<div class="leave-line late">Nu weg — ${walk}</div>`
   const soon = dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''
   return `<div class="leave-line ${soon}">Weg om ${fmt(Math.max(0, dep.plan.leaveAt))} — ${walk}</div>`
@@ -1267,7 +1258,7 @@ function checkNearStart() {
   if (seen[next.id] === todayISO()) return
   seen[next.id] = todayISO()
   localStorage.setItem(NOTIFIED_KEY, JSON.stringify(seen))
-  const walk = departureWalk(dep, next)
+  const walk = departureWalk(dep)
   toast(`Nu weg naar ${next.name} · ${walk}`)
   systemNotification('Tijd om te gaan', `${next.name} begint ${fmt(next.start_min)} · ${walk}`, next.id)
 }
