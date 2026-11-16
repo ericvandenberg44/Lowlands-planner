@@ -15,9 +15,11 @@ import {
   relevantToPlanner,
   officialSaleFromNews,
   rumorTitle,
-  saleDateFromText,
+  saleFactsFromText,
+  saleUrlFromLinks,
   sitemapItems,
   ticketSaleNews,
+  ticketSaleUrl,
   ticketmasterItems,
   SOURCES,
   updateCards,
@@ -173,6 +175,45 @@ test('een terugblik op een oude editie is geen nieuws voor de planning', () => {
   assert.equal(relevantToPlanner({ title: 'Robyn naar Way Out West', summary: 'Een optreden op Lowlands 2027 ligt nu open.' }), true)
   assert.equal(relevantToPlanner({ title: 'Tame Impala op Rock Werchter', summary: 'De band speelde eerder op Lowlands in 2015.' }), false)
   assert.equal(relevantToPlanner({ title: 'Iets heel anders', summary: 'Zonder festivalnaam' }), false)
+})
+
+test('de directe verkooplink komt alleen uit wat er echt staat', () => {
+  const html = `<div><a href="/updates/ticketverkoop-ll27/" class="article-item"><div class="tag-label article-item__tag"><span>2 dagen geleden</span></div><div class="article-item__inner"><h2>Ticketverkoop Lowlands 2027</h2><div class="rich-text article-item__introduction"><p>De kaartverkoop begint zaterdag 6 februari om 11:00 via Ticketmaster.</p><p><a href="/tickets/ticketinformatie">Tickets</a> <a href="mailto:info@lowlands.nl">Mail ons</a></p></div></div></a></div>`
+  const [card] = updateCards(html)
+  assert.deepEqual(card.links, ['https://lowlands.nl/tickets/ticketinformatie'], 'relatief wordt volledig, mailto telt niet')
+  assert.deepEqual(updateItems(html, '2026-11-16')[0].links, card.links, 'de hrefs gaan mee de rij in')
+
+  // Een Ticketmaster-event gaat voor de ticketpagina, en zonder link blijft het leeg.
+  assert.equal(
+    saleUrlFromLinks([
+      'https://lowlands.nl/tickets/ticketinformatie',
+      'https://www.ticketmaster.nl/event/lowlands-2027-tickets/1783000001',
+    ]),
+    'https://www.ticketmaster.nl/event/lowlands-2027-tickets/1783000001',
+  )
+  assert.equal(saleUrlFromLinks(['https://festileaks.com/lowlands-2027']), '', 'geen ticketlink is geen verkooplink')
+  assert.equal(saleUrlFromLinks([]), '')
+
+  const official = {
+    title: 'Ticketverkoop Lowlands 2027',
+    summary: 'De kaartverkoop begint zaterdag 6 februari om 11:00 via Ticketmaster.',
+    source_url: 'https://lowlands.nl/updates/ticketverkoop-ll27/',
+    published_at: '2026-11-10',
+    links: JSON.stringify(card.links),
+  }
+  const event = {
+    title: 'Lowlands 2027 - Festivalticket',
+    source_url: 'https://www.ticketmaster.nl/event/lowlands-2027-festivalticket-tickets/1783000001',
+    published_at: '2026-11-16',
+  }
+  assert.equal(ticketSaleUrl([official, event]), event.source_url, 'het Ticketmaster-event wint')
+  assert.equal(ticketSaleUrl([official]), 'https://lowlands.nl/tickets/ticketinformatie', 'anders de ticketpagina uit het bericht')
+  assert.equal(
+    ticketSaleUrl([{ ...event, title: 'Lowlands 2026 - Festivalticket', source_url: 'https://www.ticketmaster.nl/event/lowlands-2026-tickets/1783000002' }]),
+    '',
+    'een event van een vorige editie is geen verkooplink voor 2027',
+  )
+  assert.equal(ticketSaleUrl([]), '')
 })
 
 test('een recensie zonder jaartal in de titel is een terugblik, geen nieuws', () => {
@@ -468,46 +509,70 @@ test('een datum telt alleen als hij bij de verkoopwoorden staat', () => {
   // Het officiële bericht noemt eerst de festivaldatum; die mag de kaart nooit
   // als verkoopdatum bevestigen.
   assert.deepEqual(
-    saleDateFromText('Lowlands 2027 is van 20 tot 22 augustus 2027. De kaartverkoop begint op zaterdag 6 februari om 11:00.'),
+    saleFactsFromText('Lowlands 2027 is van 20 tot 22 augustus 2027. De kaartverkoop begint op zaterdag 6 februari om 11:00.'),
     { date: '2027-02-06', time: '11:00' },
   )
   // Omgekeerd: de verkoopdatum eerst, de festivalperiode erna.
   assert.deepEqual(
-    saleDateFromText('Kaartverkoop 6 februari om 11:00; het festival duurt van 20 tot 22 augustus 2027.'),
+    saleFactsFromText('Kaartverkoop 6 februari om 11:00; het festival duurt van 20 tot 22 augustus 2027.'),
     { date: '2027-02-06', time: '11:00' },
   )
   // Een periode met een streepje is ook geen moment.
   assert.deepEqual(
-    saleDateFromText('De kaartverkoop voor Lowlands 2027 (20–22 augustus) begint op 6 februari 2027.'),
+    saleFactsFromText('De kaartverkoop voor Lowlands 2027 (20–22 augustus) begint op 6 februari 2027.'),
     { date: '2027-02-06', time: null },
   )
   // Alleen een festivaldatum, zonder verkoopwoord in de buurt: geen datum.
-  assert.equal(saleDateFromText('Lowlands 2027 is van 20 tot 22 augustus.'), null)
+  assert.equal(saleFactsFromText('Lowlands 2027 is van 20 tot 22 augustus.'), null)
   // Een verkoopwoord in een andere zin telt niet mee.
-  assert.equal(saleDateFromText('Lowlands duurt tot 22 augustus 2027. De kaartverkoop begint in februari.'), null)
+  assert.equal(saleFactsFromText('Lowlands duurt tot 22 augustus 2027. De kaartverkoop begint in februari.'), null)
   // Te ver weg in dezelfde zin is ook te zwak om op te bevestigen.
   assert.equal(
-    saleDateFromText(
+    saleFactsFromText(
       'De kaartverkoop van deze editie verloopt via Ticketmaster, met wachtrijen, accounts en betaalafspraken, en de datum die daarbij hoort is 20 augustus 2027.',
     ),
     null,
   )
 })
 
+test('prijs en maximum per persoon komen alleen uit de zin over de verkoop', () => {
+  const withPrice = saleFactsFromText(
+    'De kaartverkoop begint zaterdag 6 februari om 11:00. Een ticket kost €365 inclusief servicekosten.',
+  )
+  assert.equal(withPrice.price, '€365')
+  assert.equal('limit' in withPrice, false, 'zonder maximum geen sleutel, geen gok')
+
+  const withBoth = saleFactsFromText('Kaarten vanaf €200, maximaal 2 per persoon, verkoop vanaf 6 februari.')
+  assert.equal(withBoth.price, 'vanaf €200', '"vanaf" hoort erbij: dat staat er')
+  assert.equal(withBoth.limit, 2)
+
+  // Een bedrag uit een andere zin is niet de ticketprijs.
+  assert.equal(
+    saleFactsFromText('De camping kost €60 per nacht. De kaartverkoop begint 6 februari om 11:00.').price,
+    undefined,
+  )
+  assert.equal(saleFactsFromText('Kaartverkoop 6 februari: max 4 kaarten p.p.').limit, 4, 'ook p.p. telt')
+  assert.equal(
+    'limit' in saleFactsFromText('Kaartverkoop 6 februari: maximaal 4 kaarten.'),
+    false,
+    'zonder "per persoon" is vier kaarten geen maximum per persoon',
+  )
+})
+
 test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () => {
-  assert.deepEqual(saleDateFromText('De kaartverkoop begint zaterdag 6 februari om 11:00.'), {
+  assert.deepEqual(saleFactsFromText('De kaartverkoop begint zaterdag 6 februari om 11:00.'), {
     date: '2027-02-06',
     time: '11:00',
   })
-  assert.deepEqual(saleDateFromText('Lowlands 2027: kaartverkoop op 6 februari 2027, 11.00 uur'), {
+  assert.deepEqual(saleFactsFromText('Lowlands 2027: kaartverkoop op 6 februari 2027, 11.00 uur'), {
     date: '2027-02-06',
     time: '11:00',
   })
-  assert.deepEqual(saleDateFromText('Verkoop start 06-02-2027 om 10:00'), { date: '2027-02-06', time: '10:00' })
-  assert.equal(saleDateFromText('De verkoop begint in februari'), null, 'zonder dag geen datum')
-  assert.equal(saleDateFromText('31 februari 2027'), null, 'een onmogelijke datum telt niet')
+  assert.deepEqual(saleFactsFromText('Verkoop start 06-02-2027 om 10:00'), { date: '2027-02-06', time: '10:00' })
+  assert.equal(saleFactsFromText('De verkoop begint in februari'), null, 'zonder dag geen datum')
+  assert.equal(saleFactsFromText('31 februari 2027'), null, 'een onmogelijke datum telt niet')
   assert.deepEqual(
-    saleDateFromText('Kaartverkoop 6 februari', 2028),
+    saleFactsFromText('Kaartverkoop 6 februari', 2028),
     { date: '2028-02-06', time: null },
     'zonder jaartal het editiejaar',
   )

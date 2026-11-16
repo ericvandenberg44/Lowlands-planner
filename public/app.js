@@ -671,6 +671,25 @@ function ticketCard() {
         `${countdownText(parts)} ${status.countdown}`,
       )}">${countdownBlocks(parts, status)}</div>`
     : '<p class="hint" style="margin:0">De tijd noemt lowlands.nl nog niet; zonder tijd geen aftelklok.</p>'
+  // De directe link naar de verkoop, alleen als de worker er een gevonden heeft:
+  // een Ticketmaster-event van deze editie of de ticketpagina uit het officiële
+  // bericht. Zonder zo'n link staat er niets — geen zelfgemaakte URL.
+  const ticketUrl = String((state.data && state.data.ticketUrl) || '')
+  const direct = /^https?:\/\//i.test(ticketUrl)
+    ? `<p style="margin:10px 0 0"><a class="btn ghost" href="${esc(ticketUrl)}" target="_blank" rel="noopener noreferrer">↗ ${
+        /ticketmaster\./i.test(ticketUrl) ? 'Naar de verkoop bij Ticketmaster' : 'Naar de ticketpagina'
+      }</a></p>`
+    : ''
+  // Prijs en maximum per persoon, alleen als lowlands.nl ze noemt. Ze staan in
+  // dezelfde regel als de bron, zodat je ziet dat ze uit dat bericht komen.
+  const facts = []
+  if (official && official.price) facts.push(official.price)
+  if (official && official.limit) {
+    facts.push(`maximaal ${official.limit} ${official.limit === 1 ? 'ticket' : 'tickets'} per persoon`)
+  }
+  const saleFacts = facts.length
+    ? `<p class="hint" style="margin:8px 0 0">${esc(facts.join(' · '))} — volgens lowlands.nl</p>`
+    : ''
   // Alleen bij een bevestigde datum: een agenda-afspraak op een schatting zou
   // een alarm laten afgaan voor een moment dat niemand heeft aangekondigd.
   const agenda = official
@@ -689,6 +708,8 @@ function ticketCard() {
     <p class="ticket-when"><b>${esc(when)}${target.time ? ` · ${esc(target.time)}` : ''}</b> <span class="hint">via ${esc(
       target.seller,
     )} · ${esc(status.day)}</span></p>
+    ${direct}
+    ${saleFacts}
     ${clock}
     ${agenda}
     <p class="hint" style="margin:10px 0 0">${

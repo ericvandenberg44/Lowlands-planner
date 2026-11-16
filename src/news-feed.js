@@ -230,20 +230,48 @@ export function relativeDate(text, today) {
 // De officiële updates-pagina is HTML: elk bericht is een <a class="article-item">
 // met een titel, een inleiding en een label als "6 dagen geleden". Alleen wat
 // echt in de pagina staat komt eruit; zonder titel of link telt een kaart niet.
+// Een href uit de kaart als volledige URL. Een relatief pad hoort bij
+// lowlands.nl; wat geen http(s) is (mailto:, javascript:) telt niet mee.
+function absoluteHref(href) {
+  const value = String(href || '').trim()
+  if (/^https?:\/\//i.test(value)) return value
+  return value.startsWith('/') ? `https://lowlands.nl${value}` : ''
+}
+
+// Waar de kaart ophoudt. Een kaart mag zelf linkjes bevatten (de inleiding linkt
+// vaak naar Ticketmaster), dus de eerste `</a>` is niet het einde: we tellen de
+// geneste ankers mee.
+function cardEnd(html, start) {
+  const tag = /<\/?a\b/gi
+  tag.lastIndex = start
+  let depth = 1
+  let match
+  while ((match = tag.exec(html))) {
+    depth += match[0] === '</a' ? -1 : 1
+    if (depth === 0) return match.index
+  }
+  return -1
+}
+
 export function updateCards(html) {
   const cards = []
   for (const match of String(html || '').matchAll(/<a\b[^>]*href="(\/updates\/[^"]+)"[^>]*>/gi)) {
     const tag = match[0]
     if (!/article-item/.test(tag)) continue
     const start = match.index + tag.length
-    const end = String(html).indexOf('</a>', start)
+    const end = cardEnd(String(html), start)
     if (end === -1) continue
     const block = String(html).slice(start, end)
     const title = plainText((/<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(block) || [])[1])
     const intro = plainText((/<div class="rich-text[^"]*">([\s\S]*?)<\/div>/i.exec(block) || [])[1])
     const age = plainText((/article-item__tag[^>]*>\s*<span[^>]*>([\s\S]*?)<\/span>/i.exec(block) || [])[1])
     if (!title) continue
-    cards.push({ title, summary: intro.slice(0, 600), link: `https://lowlands.nl${match[1]}`, age })
+    // De hrefs ín de kaart onthouden we: daar staat soms de directe link naar de
+    // verkoop in, en die verzinnen we niet zelf.
+    const links = [...block.matchAll(/<a\b[^>]*href="([^"#]+)"[^>]*>/gi)]
+      .map((href) => absoluteHref(href[1]))
+      .filter(Boolean)
+    cards.push({ title, summary: intro.slice(0, 600), link: `https://lowlands.nl${match[1]}`, age, links })
   }
   return cards
 }
@@ -252,7 +280,13 @@ export function updateCards(html) {
 // site zelf; die rekenen we om naar de dag waarop we ophalen.
 export function updateItems(html, today, currentYear = TICKET_EDITION_YEAR) {
   return updateCards(html)
-    .map((card) => ({ title: card.title, summary: card.summary, link: card.link, publishedAt: relativeDate(card.age, today) }))
+    .map((card) => ({
+      title: card.title,
+      summary: card.summary,
+      link: card.link,
+      links: card.links,
+      publishedAt: relativeDate(card.age, today),
+    }))
     // Ook de eigen site blikt soms terug ("De Lowlands 2026 Aftermovie"): dat
     // is geen nieuws voor de planning.
     .filter((item) => item.title && item.publishedAt && !aboutPastEdition(item, currentYear))
@@ -430,13 +464,55 @@ function saleGap(value, candidate) {
   return best
 }
 
-// De verkoopdatum uit een bericht halen: alleen een datum die er echt staat
+// De zinnen waarin het over de verkoop gaat. Prijs en maximum halen we alleen
+// daaruit: een bedrag uit een andere zin (de camping, parkeren) hoort niet bij
+// het kaartje.
+function saleSentences(text) {
+  return text.split(/(?<=[.!?])\s+/).filter((sentence) => TICKET_SALE.test(sentence))
+}
+
+// Een bedrag dat er echt staat: alleen met een euroteken, in een zin over de
+// verkoop. "vanaf" ervoor hoort erbij — dat is wat er staat, en zonder dat woord
+// zou één prijs een vastere belofte lijken dan het bericht doet.
+const EURO_AMOUNT = /(vanaf\s+)?€\s?(\d{1,3}(?:\.\d{3})+|\d{1,4})(?:,(\d{2}))?/i
+
+function salePrice(text) {
+  for (const sentence of saleSentences(text)) {
+    const match = EURO_AMOUNT.exec(sentence)
+    if (!match) continue
+    const cents = match[3] ? `,${match[3]}` : ''
+    return `${/vanaf/i.test(match[1] || '') ? 'vanaf ' : ''}€${match[2]}${cents}`
+  }
+  return null
+}
+
+// Het maximum per persoon: een getal vlak bij "per persoon" of "p.p." in een
+// zin over de verkoop. Zonder dat getal geen maximum — "maximaal 4 kaarten"
+// zonder "per persoon" is geen maximum per persoon.
+const PER_PERSON = /per persoon|p\.\s?p\.|\bpp\b/i
+
+function saleLimit(text) {
+  for (const sentence of saleSentences(text)) {
+    const match = PER_PERSON.exec(sentence)
+    if (!match) continue
+    const before = sentence.slice(Math.max(0, match.index - 40), match.index)
+    const after = sentence.slice(match.index + match[0].length, match.index + match[0].length + 24)
+    const numbers = [...before.matchAll(/\b(\d{1,2})\b/g)].map((one) => Number(one[1]))
+    if (!numbers.length) numbers.push(...[...after.matchAll(/\b(\d{1,2})\b/g)].map((one) => Number(one[1])))
+    const limit = numbers.filter((number) => number >= 1 && number <= 20).pop()
+    if (limit) return limit
+  }
+  return null
+}
+
+// De feiten uit een verkoopbericht: alleen een datum die er echt staat
 // ("zaterdag 6 februari 2027", "06-02-2027") én die bij de verkoopwoorden in
 // de buurt staat. Zonder jaartal geldt het editiejaar — de verkoop voor een
 // editie ligt altijd in of vlak voor dat jaar. Een onmogelijke datum (31
 // februari) levert niets op, en de tijd alleen als hij bij de datum staat
-// ("om 11:00", "11.00 uur", "11 uur").
-export function saleDateFromText(text, editionYear = TICKET_EDITION_YEAR) {
+// ("om 11:00", "11.00 uur", "11 uur"). Prijs en maximum komen uit dezelfde
+// stap en alleen als ze er staan; ontbreken ze, dan staat de sleutel er niet.
+export function saleFactsFromText(text, editionYear = TICKET_EDITION_YEAR) {
   const value = String(text || '')
   let pick = null
   for (const candidate of dateCandidates(value)) {
@@ -462,7 +538,12 @@ export function saleDateFromText(text, editionYear = TICKET_EDITION_YEAR) {
     }
   }
   const date = `${String(pick.year).padStart(4, '0')}-${String(pick.month).padStart(2, '0')}-${String(pick.day).padStart(2, '0')}`
-  return { date, time }
+  const facts = { date, time }
+  const price = salePrice(value)
+  if (price) facts.price = price
+  const limit = saleLimit(value)
+  if (limit) facts.limit = limit
+  return facts
 }
 
 // De officiële verkoopdatum, zoals lowlands.nl hem zelf meldt. Alleen berichten
@@ -483,11 +564,13 @@ export function officialSaleFromNews(rows, { editionYear = TICKET_EDITION_YEAR }
     .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')))
   if (!candidates.length) return null
   for (const row of candidates) {
-    const parsed = saleDateFromText(`${row.title || ''} ${row.summary || ''}`, editionYear)
+    const parsed = saleFactsFromText(`${row.title || ''} ${row.summary || ''}`, editionYear)
     if (parsed) {
       return {
         date: parsed.date,
         time: parsed.time,
+        ...(parsed.price ? { price: parsed.price } : {}),
+        ...(parsed.limit ? { limit: parsed.limit } : {}),
         title: String(row.title || ''),
         link: String(row.source_url || ''),
         sourceLabel: String(row.source_label || 'lowlands.nl'),
@@ -502,6 +585,53 @@ export function officialSaleFromNews(rows, { editionYear = TICKET_EDITION_YEAR }
     link: String(first.source_url || ''),
     sourceLabel: String(first.source_label || 'lowlands.nl'),
   }
+}
+
+// Waar koop je de kaarten? Alleen een link die er echt staat: eerst een
+// Ticketmaster-event van de komende editie, anders de ticketpagina die het
+// officiële bericht zelf noemt. Zonder zo'n href blijft het leeg — een verkoop-URL
+// verzinnen we niet.
+const TICKETMASTER_EVENT = /^https?:\/\/(www\.)?ticketmaster\.[a-z.]+\/event\//i
+const LOWLANDS_TICKETS = /^https?:\/\/(www\.)?lowlands\.nl\/tickets(\/|\.html|$)/i
+
+function linksOf(row) {
+  try {
+    const list = JSON.parse(String((row && row.links) || '[]'))
+    return Array.isArray(list) ? list.map(String) : []
+  } catch {
+    return []
+  }
+}
+
+export function saleUrlFromLinks(links) {
+  const list = Array.isArray(links) ? links.map(String) : []
+  return list.find((href) => TICKETMASTER_EVENT.test(href)) || list.find((href) => LOWLANDS_TICKETS.test(href)) || ''
+}
+
+export function ticketSaleUrl(rows, { editionYear = TICKET_EDITION_YEAR } = {}) {
+  const list = Array.isArray(rows) ? rows : []
+  const year = String(editionYear)
+  // Ticketmaster houdt de eventpagina zelf bij, en die staat als bron-URL in de
+  // rij: de link die de gebruiker ook op de site zou aanklikken.
+  const event = list.find(
+    (row) => TICKETMASTER_EVENT.test(String(row.source_url || '')) && `${row.title || ''} ${row.source_url}`.includes(year),
+  )
+  if (event) return String(event.source_url)
+  // Anders de ticketpagina die het officiële bericht noemt, liefst uit het
+  // nieuwste bericht dat er een heeft.
+  const official = list
+    .filter((row) => {
+      if (!/^https?:\/\/(www\.)?lowlands\.nl\//i.test(String(row.source_url || ''))) return false
+      const item = { title: row.title, summary: row.summary, publishedAt: row.published_at }
+      if (aboutPastEdition(item, editionYear)) return false
+      return ticketSaleNews(item, { official: true, currentYear: editionYear })
+    })
+    .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')))
+  for (const row of official) {
+    const url = saleUrlFromLinks(linksOf(row))
+    if (url) return url
+  }
+  return ''
 }
 
 // Een gerucht herkennen we aan het woord in de titel; al het andere is nieuws.

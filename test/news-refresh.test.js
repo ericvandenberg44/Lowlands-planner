@@ -642,7 +642,10 @@ test('elke bron die niet antwoordt of een foutstatus geeft staat met naam en red
 })
 
 // Een officieel bericht van lowlands.nl waarin de verkoopdatum staat.
-const SALE_HTML = `<div><a href="/updates/ticketverkoop-ll27/" class="article-item"><div class="tag-label article-item__tag"><span>2 dagen geleden</span></div><div class="article-item__inner"><h2 class="heading-2 article-item__title">Ticketverkoop Lowlands 2027</h2><div class="rich-text article-item__introduction"><p>De kaartverkoop voor Lowlands 2027 begint zaterdag 6 februari om 11:00 via Ticketmaster.</p></div></div></a></div>`
+// De link naar de ticketpagina staat ín de inleiding, zoals op de echte site; de
+// kaart moet hem onthouden zodat de app hem kan aanbieden zonder te gokken.
+const SALE_TICKET_URL = 'https://www.ticketmaster.nl/event/lowlands-2027-tickets/1783000009'
+const SALE_HTML = `<div><a href="/updates/ticketverkoop-ll27/" class="article-item"><div class="tag-label article-item__tag"><span>2 dagen geleden</span></div><div class="article-item__inner"><h2 class="heading-2 article-item__title">Ticketverkoop Lowlands 2027</h2><div class="rich-text article-item__introduction"><p>De kaartverkoop voor Lowlands 2027 begint zaterdag 6 februari om 11:00 via <a href="${SALE_TICKET_URL}">Ticketmaster</a>. Een ticket kost €365, maximaal 4 per persoon.</p></div></div></a></div>`
 
 test('de kaartverkoopkaart gaat vanzelf op bevestigd als lowlands.nl de datum meldt', async () => {
   const officialServer = createServer((req, res) => {
@@ -685,6 +688,9 @@ test('de kaartverkoopkaart gaat vanzelf op bevestigd als lowlands.nl de datum me
 
     const after = (await call7('/api/state')).data
     assert.ok(after.sale, 'de staat bevat nu de officiële verkoopdatum')
+    assert.equal(after.ticketUrl, SALE_TICKET_URL, 'de directe verkooplink komt uit de kaart zelf')
+    assert.equal(after.sale.price, '€365', 'de prijs komt uit hetzelfde bericht')
+    assert.equal(after.sale.limit, 4, 'en het maximum per persoon ook')
     assert.equal(after.sale.date, '2027-02-06')
     assert.equal(after.sale.time, '11:00')
     assert.equal(after.sale.title, 'Ticketverkoop Lowlands 2027')

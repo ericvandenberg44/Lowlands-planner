@@ -20,6 +20,7 @@ import {
   sitemapItems,
   officialSaleFromNews,
   ticketSaleNews,
+  ticketSaleUrl,
   ticketmasterItems,
   updateItems,
 } from './news-feed.js'
@@ -139,7 +140,7 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS ratings (user_id TEXT, act_id TEXT, score INTEGER, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
       `CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, act_id TEXT, act_name TEXT, kind TEXT, detail TEXT, created_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
-      `CREATE TABLE IF NOT EXISTS news (id TEXT PRIMARY KEY, title TEXT, summary TEXT, kind TEXT, published_at TEXT, source_url TEXT, source_label TEXT, edition TEXT, important INTEGER DEFAULT 0, flagged_by TEXT, flagged_at TEXT, added_by TEXT, created_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS news (id TEXT PRIMARY KEY, title TEXT, summary TEXT, kind TEXT, published_at TEXT, source_url TEXT, source_label TEXT, edition TEXT, links TEXT, important INTEGER DEFAULT 0, flagged_by TEXT, flagged_at TEXT, added_by TEXT, created_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS news_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, news_id TEXT, user_id TEXT, created_at TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_acts_day ON acts (day, start_min)`,
       `CREATE INDEX IF NOT EXISTS idx_news_date ON news (published_at)`,
@@ -168,6 +169,8 @@ function ensureSchema(env) {
       'ALTER TABLE walks ADD COLUMN fingerprint TEXT',
       // Waar iemand staat (podium of camping), per account; leeg = nog niet gekozen.
       'ALTER TABLE users ADD COLUMN here TEXT',
+      // De hrefs uit een officiële update-kaart: daar kan de directe verkooplink in staan.
+      'ALTER TABLE news ADD COLUMN links TEXT',
     ]) {
       try {
         await env.DB.prepare(sql).run()
@@ -454,6 +457,10 @@ async function getState(env, user) {
   // datum uit het officiële bericht komt. Dan belt de planner één keer, en die
   // bel hoort meteen in deze stand te staan: de lijst hierboven is al gelezen.
   const sale = officialSaleFromNews(visibleNews)
+  // De directe link naar de verkoop: een Ticketmaster-event van deze editie als
+  // dat er is, anders de ticketpagina uit het officiële bericht. Nooit een
+  // zelfgemaakte URL, dus leeg als geen van beide er is.
+  const ticketUrl = ticketSaleUrl(visibleNews)
   let alertRows = alerts
   if (await alertSaleConfirmed(env, sale)) {
     alertRows = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
@@ -493,6 +500,7 @@ async function getState(env, user) {
       // De officiële verkoopdatum uit het nieuws van lowlands.nl zelf, zodat de
       // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
       sale,
+      ticketUrl,
       newsAlerts: (alertRows.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
       // De tent: één punt voor jullie samen, of null als hij nog niet is vastgelegd.
@@ -1462,9 +1470,12 @@ async function refreshNews(env) {
             ? 'gerucht'
             : 'nieuws'
     const ticket = item.sale === true || ticketSaleNews(item, { official: item.official })
+    // De hrefs uit een update-kaart mee, zodat de verkooplink later niet
+    // opnieuw uit de pagina gehaald hoeft te worden.
+    const links = Array.isArray(item.links) && item.links.length ? JSON.stringify(item.links.slice(0, 8)) : null
     await env.DB.prepare(
-      `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'feed', ?)`,
+      `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, links, important, flagged_by, flagged_at, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'feed', ?)`,
     )
       .bind(
         id,
@@ -1474,6 +1485,7 @@ async function refreshNews(env) {
         item.publishedAt,
         item.link,
         `${item.name}, ${dutchDate(item.publishedAt)}`,
+        links,
         ticket ? 1 : 0,
         ticket ? PLANNER_ALERT_USER : null,
         ticket ? stamp : null,

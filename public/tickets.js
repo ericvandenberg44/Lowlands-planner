@@ -113,6 +113,10 @@ export function officialFromState(sale) {
     date: String(sale.date),
     // Zonder tijd geen aftelklok: de app rekent niet met een uur dat er niet is.
     time,
+    // Prijs en maximum per persoon komen alleen mee als lowlands.nl ze noemt;
+    // anders blijft het veld leeg en toont de kaart er niets over.
+    price: String((sale && sale.price) || ''),
+    limit: Number((sale && sale.limit) || 0) || null,
     seller: 'Ticketmaster',
     source: {
       title: String(sale.title || ''),
