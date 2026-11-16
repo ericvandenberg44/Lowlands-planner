@@ -63,6 +63,16 @@ export function hereOp(here) {
   return { key: 'here', type: 'here', url: '/api/here', payload: { here: here || '' } }
 }
 
+// Een plek op de kaart (wc, ehbo, eten, kraam, afspreekplek). De id komt van de
+// app, zodat een tik die opnieuw wordt verstuurd dezelfde plek houdt.
+export function spotAddOp(spot) {
+  return { key: `spot:${spot.id}`, type: 'spot', url: '/api/spots', payload: spot }
+}
+
+export function spotRemoveOp(id) {
+  return { key: `spot-remove:${id}`, type: 'spot-remove', url: '/api/spots/remove', payload: { id } }
+}
+
 export function walkRemoveOp(id) {
   return { key: `walk-remove:${id}`, type: 'walk-remove', url: '/api/walks/remove', payload: { id } }
 }
