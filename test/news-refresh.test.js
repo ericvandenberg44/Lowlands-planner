@@ -121,6 +121,9 @@ test('een onbereikbare bron geeft een eerlijke fout in plaats van valse hoop', a
   assert.equal(res.data.added, 0)
   assert.equal(res.data.checked, 0)
   assert.equal(res.data.error, 'De nieuwsbron is niet bereikbaar')
+  assert.deepEqual(res.data.sources, [
+    { name: 'Festileaks', found: 0, error: 'Festileaks: HTTP 500' },
+  ])
 })
 
 // De officiële updates-pagina van lowlands.nl is HTML. Deze kaarten bootsen de
@@ -540,6 +543,101 @@ test('een Ticketmaster-pagina zonder leesbare JSON telt als bronfout, niet als n
   } finally {
     await mf7.dispose()
     server.close()
+  }
+})
+
+test('elke bron die niet antwoordt of een foutstatus geeft staat met naam en reden bij Ververs', async () => {
+  // Vier manieren waarop het mis kan gaan, naast elkaar: HTML die een 503 geeft
+  // maar via de sitemap alsnog nieuws levert, een RSS-bron waarvan de eerste
+  // URL faalt en de tweede werkt, een RSS-bron met alleen foutstatus, en een
+  // bron waar niets luistert. Alleen wie niets opleverde staat er met een reden.
+  const pageServer = createServer((req, res) => res.writeHead(503).end('niet nu'))
+  await new Promise((resolve) => pageServer.listen(0, '127.0.0.1', resolve))
+  const pageUrl = `http://127.0.0.1:${pageServer.address().port}/updates/`
+
+  const sitemapServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' })
+    res.end(
+      '<urlset><url><loc>https://lowlands.nl/updates/nachtkaart-ll27/</loc><lastmod>2026-11-12</lastmod></url></urlset>',
+    )
+  })
+  await new Promise((resolve) => sitemapServer.listen(0, '127.0.0.1', resolve))
+  const sitemapUrl = `http://127.0.0.1:${sitemapServer.address().port}/sitemap.xml`
+
+  const brokenServer = createServer((req, res) => res.writeHead(500).end('kapot'))
+  await new Promise((resolve) => brokenServer.listen(0, '127.0.0.1', resolve))
+  const brokenUrl = `http://127.0.0.1:${brokenServer.address().port}/feed/`
+
+  const workingServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' })
+    res.end(
+      wrap(
+        article(
+          'Lowlands 2027: eerste namen voor de Alpha',
+          'https://festivalinfo.nl/lowlands-2027-eerste-namen/',
+          'Mon, 16 Nov 2026 07:00:00 +0000',
+        ),
+      ),
+    )
+  })
+  await new Promise((resolve) => workingServer.listen(0, '127.0.0.1', resolve))
+  const workingUrl = `http://127.0.0.1:${workingServer.address().port}/feed/`
+
+  // Een poort waar niets luistert: daar komt geen antwoord van.
+  const closed = createServer(() => {})
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const deadUrl = `http://127.0.0.1:${closed.address().port}/feed/`
+  await new Promise((resolve) => closed.close(resolve))
+
+  const mf8 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-source-errors-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([
+        { name: 'lowlands.nl', type: 'html', official: true, urls: [pageUrl], sitemap: sitemapUrl },
+        { name: 'Festivalinfo', type: 'rss', urls: [brokenUrl, workingUrl] },
+        { name: '3voor12', type: 'rss', urls: [brokenUrl] },
+        { name: 'OOR', type: 'rss', urls: [deadUrl] },
+      ]),
+    },
+  })
+
+  try {
+    const call8 = async (path, { method = 'GET', payload } = {}) => {
+      const res = await mf8.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u1' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    assert.equal(
+      (await call8('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status,
+      200,
+    )
+
+    const res = await call8('/api/news/refresh', { method: 'POST' })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.error, null, 'twee bronnen antwoordden, dus de verversing zelf is gelukt')
+    assert.equal(res.data.added, 2)
+    assert.deepEqual(res.data.sources, [
+      { name: 'lowlands.nl', found: 1 },
+      { name: 'Festivalinfo', found: 1 },
+      { name: '3voor12', found: 0, error: '3voor12: HTTP 500' },
+      { name: 'OOR', found: 0, error: 'OOR: niet bereikbaar' },
+    ])
+  } finally {
+    await mf8.dispose()
+    pageServer.close()
+    sitemapServer.close()
+    brokenServer.close()
+    workingServer.close()
   }
 })
 

@@ -1332,9 +1332,16 @@ async function refreshNews(env) {
 
   for (const source of newsSources(env)) {
     let found = []
+    // Waarom een bron niets opleverde, als dat geen "niets nieuws" was. Elke
+    // bron gebruikt dezelfde regel, zodat een dichte deur nooit als lege bron
+    // doorgaat en de melding bij Ververs altijd dezelfde vorm heeft.
     let sourceError = null
+    const fail = (reason) => {
+      sourceError = `${source.name}: ${reason}`
+    }
     // De officiële updates staan in HTML; de andere bronnen leveren RSS.
     if (source.type === 'html') {
+      let reason = null
       try {
         const res = await fetch(source.urls[0], { headers: { accept: 'text/html' } })
         if (res.ok) {
@@ -1342,13 +1349,17 @@ async function refreshNews(env) {
           const cards = updateItems(await res.text(), today)
           checked += cards.length
           found = cards.slice(0, 6)
+        } else {
+          reason = `HTTP ${res.status}`
         }
       } catch {
-        // Volgende bron; onderaan blijkt of er helemaal niets bereikbaar was.
+        reason = 'niet bereikbaar'
       }
       // Terugval: levert de pagina geen enkel bericht meer op (bijvoorbeeld na
       // een restyling), dan komen de updates uit de sitemap, met de echte
-      // lastmod-datums. Alleen dan — anders blijft de pagina de bron.
+      // lastmod-datums. Alleen dan — anders blijft de pagina de bron. Komt de
+      // sitemap wel, dan is de bron gehoord en hoeft de fout van de pagina er
+      // niet meer bij.
       if (!found.length && source.sitemap) {
         try {
           const res = await fetch(source.sitemap, { headers: { accept: 'application/xml, text/xml;q=0.9' } })
@@ -1357,19 +1368,17 @@ async function refreshNews(env) {
             const items = sitemapItems(await res.text())
             checked += items.length
             found = items
+            reason = null
           }
         } catch {
           // Geen sitemap: dan blijft het bij wat de pagina opleverde.
         }
       }
+      if (reason) fail(reason)
     } else if (source.type === 'ticketmaster') {
       // De concertenlijst achter de artiestpagina. Een 2027-event is nieuws,
       // ook als lowlands.nl nog niets zegt: daarom wordt zo'n bericht belangrijk
-      // en belt de planner. Elke fout komt bij de bron te staan, zodat een
-      // dichte deur nooit als "niets nieuws" doorgaat.
-      const fail = (reason) => {
-        sourceError = `${source.name}: ${reason}`
-      }
+      // en belt de planner.
       try {
         const res = await fetch(source.urls[0], { headers: { accept: 'application/json' } })
         if (!res.ok) {
@@ -1390,19 +1399,28 @@ async function refreshNews(env) {
       }
     } else {
       // Eerst de eigen tagpagina van een bron, dan de brede feed als terugval.
+      // Antwoordt er één, dan is de bron gehoord; mislukken ze allemaal, dan
+      // komt de laatste reden bij de bron te staan.
+      let reason = null
+      let answered = false
       for (const url of source.urls) {
         try {
           const res = await fetch(url, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
-          if (!res.ok) continue
+          if (!res.ok) {
+            reason = `HTTP ${res.status}`
+            continue
+          }
+          answered = true
           const xml = await res.text()
           reached = true
           checked += feedItems(xml).length
           found = lowlandsItems(xml, 8)
           if (found.length) break
         } catch {
-          // Volgende bron proberen.
+          reason = 'niet bereikbaar'
         }
       }
+      if (!answered) fail(reason || 'niet bereikbaar')
     }
     perSource.push({ name: source.name, found: found.length, ...(sourceError ? { error: sourceError } : {}) })
     items = items.concat(found.map((item) => ({ ...item, name: source.name, official: source.official })))
