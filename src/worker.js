@@ -383,6 +383,7 @@ async function getState(env, user) {
       news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
       newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
+      mapCalibration: await mapCalibration(env),
       serverTime: now(),
     },
     200,
@@ -645,6 +646,21 @@ async function calibrateRoutes(env, user) {
   const meanAbs = (key) => Math.round(pairs.reduce((sum, p) => sum + Math.abs(p[key]), 0) / pairs.length)
   const maxAbs = (key) => pairs.reduce((max, p) => Math.max(max, Math.abs(p[key])), 0)
 
+  // Alleen een echte wijziging wordt bewaard: herijken met dezelfde metingen
+  // hoort de "laatst herijkt"-regel niet opnieuw te zetten.
+  const changed = Math.abs(scale - oldScale) >= 0.005
+  if (changed) {
+    const history = await mapCalibration(env)
+    history.scale = {
+      at: now(),
+      used: used.length,
+      value: scale,
+      meanAbsAfter: meanAbs('pctAfter'),
+      changed,
+    }
+    await setSetting(env, 'map_calibration', JSON.stringify(history))
+  }
+
   return json({
     ok: true,
     scale,
@@ -769,6 +785,18 @@ async function calibratePosition(env, user, data) {
 
   const meanAbs = (key) => Math.round(pairs.reduce((sum, p) => sum + Math.abs(p[key]), 0) / pairs.length)
   const maxAbs = (key) => pairs.reduce((max, p) => Math.max(max, Math.abs(p[key])), 0)
+
+  if (moved >= 1) {
+    const history = await mapCalibration(env)
+    history.positions = { ...(history.positions || {}) }
+    history.positions[stage] = {
+      at: now(),
+      used: used.length,
+      movedMeters: Math.round(moved),
+      changed: true,
+    }
+    await setSetting(env, 'map_calibration', JSON.stringify(history))
+  }
 
   return json({
     ok: true,
@@ -1113,6 +1141,20 @@ async function activeEdition(env) {
 async function resolveEdition(env, value) {
   const id = String(value || '')
   return EDITIONS[id] ? id : await activeEdition(env)
+}
+
+// Wanneer en met hoeveel metingen de kaart voor het laatst is herijkt. Blijft
+// bewaard in de database, zodat de uitleg ook na een herstart klopt.
+async function mapCalibration(env) {
+  try {
+    const parsed = JSON.parse((await setting(env, 'map_calibration')) || '{}')
+    return {
+      scale: parsed && parsed.scale ? parsed.scale : null,
+      positions: parsed && parsed.positions && typeof parsed.positions === 'object' ? parsed.positions : {},
+    }
+  } catch {
+    return { scale: null, positions: {} }
+  }
 }
 
 // Verschoven podia die de app heeft opgeslagen (settings-sleutel map_positions).

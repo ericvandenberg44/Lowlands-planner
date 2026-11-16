@@ -441,6 +441,13 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(calibrated.data.changed, true, 'de schaal is echt veranderd')
   assert.equal(calibrated.data.used, 3, 'alle drie de metingen deden mee')
 
+  // De herijking wordt bewaard, zodat de uitleg na een herstart blijft staan.
+  const remembered = (await state('u1')).mapCalibration
+  assert.ok(remembered.scale, 'de schaalherijking is opgeslagen')
+  assert.equal(remembered.scale.used, 3)
+  assert.equal(remembered.scale.value, calibrated.data.scale)
+  assert.ok(!Number.isNaN(Date.parse(remembered.scale.at)), 'met een tijdstip')
+
   // Nog eens herijken met precies dezelfde metingen: er valt niets meer te
   // winnen, dus de schaal blijft gelijk en het antwoord zegt dat ook.
   const again = await call('/api/routes/calibrate', { user: 'u1', method: 'POST', body: {} })
@@ -624,4 +631,11 @@ test('de positie van één podium herijkt met de metingen van dat podium', async
   const again = await call('/api/routes/position', { user: 'u1', method: 'POST', body: { stage: 'heineken' } })
   assert.equal(again.status, 200)
   assert.equal(again.data.changed, false, 'twee keer herijken verschuift niets meer')
+
+  // Ook de podiumverschuiving blijft bewaard, met tijdstip en aantal metingen.
+  const remembered = (await state('u1')).mapCalibration
+  assert.ok(remembered.positions.heineken, 'de verschuiving is opgeslagen')
+  assert.equal(remembered.positions.heineken.used, 4)
+  assert.equal(remembered.positions.heineken.movedMeters, moved.data.movedMeters)
+  assert.ok(!Number.isNaN(Date.parse(remembered.positions.heineken.at)), 'met een tijdstip')
 })

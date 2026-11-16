@@ -1558,11 +1558,48 @@ function plattegrondView() {
         <button class="btn ghost" data-act="route-check">Controleer de kaart</button>
         <button class="btn ghost" data-act="route-calibrate">Herijk met mijn afstanden</button>
       </div>
+      ${calibrationHistoryView()}
       ${routeCheckView()}
       ${routePositionView()}
       ${routeScaleView()}
     </div>
   `
+}
+
+// Wat er het laatst is herijkt, uit de database: blijft staan als je de app
+// opnieuw opent, anders dan de uitleg van je laatste tik.
+function calibrationHistoryView() {
+  const history = state.data && state.data.mapCalibration
+  if (!history) return ''
+  const parts = []
+  if (history.scale) {
+    parts.push(
+      `schaal × ${Number(history.scale.value).toFixed(3)} met ${history.scale.used} ${
+        Number(history.scale.used) === 1 ? 'meting' : 'metingen'
+      } (${calibrationWhen(history.scale.at)})`,
+    )
+  }
+  for (const [stage, entry] of Object.entries(history.positions || {})) {
+    parts.push(
+      `${esc(stageName(stage))} ${entry.movedMeters} m verschoven met ${entry.used} ${
+        Number(entry.used) === 1 ? 'meting' : 'metingen'
+      } (${calibrationWhen(entry.at)})`,
+    )
+  }
+  if (!parts.length) {
+    return '<p class="hint">De kaart is nog niet herijkt met eigen metingen.</p>'
+  }
+  return `<p class="hint">Laatst herijkt: ${parts.join(' · ')}.</p>`
+}
+
+function calibrationWhen(value) {
+  const date = new Date(String(value || ''))
+  if (Number.isNaN(date.getTime())) return 'onbekend'
+  const days = Math.floor((Date.now() - date.getTime()) / 86400000)
+  if (days <= 0) return 'vandaag'
+  if (days === 1) return 'gisteren'
+  if (days < 7) return `${days} dagen geleden`
+  return newsDate(String(value).slice(0, 10))
 }
 
 function routeCheckView() {
