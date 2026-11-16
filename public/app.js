@@ -1,5 +1,7 @@
 // Lowlands Planner — client
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
+import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
+
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
   { score: 4, label: 'Heel graag', color: '#22c55e' },
@@ -117,6 +119,8 @@ const state = {
   routeCheck: null,
   scaleResult: null,
   positionResult: null,
+  queue: [],
+  flushing: false,
   prev: null,
   schemaFilter: 'alles',
   scrollToNow: false,
@@ -134,6 +138,7 @@ const $app = () => document.getElementById('app')
 
 /* ------------------------------- boot ------------------------------------ */
 
+state.queue = loadQueue()
 loadCache()
 render()
 fetchState()
@@ -181,6 +186,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && !state.authRequired) fetchState(true)
 })
 
+// Bereik terug: eerst de wachtrij wegschrijven, dan pas verversen.
+window.addEventListener('online', () => {
+  if (state.authRequired) return
+  flushQueue().then((sent) => {
+    if (sent) toast('Wachtrij verzonden')
+  })
+})
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
   // Een tik op de systeemmelding opent de app bij de act waar de tip over gaat.
@@ -203,6 +216,7 @@ function loadCache() {
     const cached = JSON.parse(raw)
     if (cached && cached.festival) {
       state.data = cached
+      applyQueueToState()
       state.offline = true
       DAYS = buildDays(cached.festival)
       state.day = defaultDay(cached)
@@ -222,11 +236,13 @@ async function fetchState(silent = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const data = await res.json()
     state.data = data
+    applyQueueToState()
     notifyNewTips(data)
     DAYS = buildDays(data.festival)
     if (!state.importEdition) state.importEdition = (data.edition && data.edition.active) || null
     state.authRequired = false
     state.offline = false
+    if (state.queue.length && !state.flushing) setTimeout(() => flushQueue(), 0)
     state.lastSync = new Date()
     state.newsFetchedAt = new Date()
     if (!data.me) {
@@ -357,6 +373,7 @@ function topbarView(unread) {
           <span>${esc(dateRange(state.data.festival))} · ${esc(state.data.me.name)}${partner ? ' & ' + esc(partner) : ''}</span>
         </div>
         <div class="sync"><span class="${dotClass}"></span>${esc(syncText)}</div>
+        ${queueChip()}
       </div>
       ${
         pending
@@ -2526,7 +2543,12 @@ document.addEventListener('click', async (event) => {
     render()
     const res = await post('/api/choice', { actId, status })
     if (!res || res.error) {
-      toast('Niet opgeslagen — probeer opnieuw')
+      if (shouldRetry(res)) {
+        enqueue({ type: 'choice', key: `choice:${actId}`, url: '/api/choice', payload: { actId, status } })
+        toast('Op dit toestel bewaard — gaat mee zodra je bereik hebt')
+        return
+      }
+      toast(res && res.error ? res.error : 'Niet opgeslagen')
       await fetchState(true)
     }
     return
@@ -2537,10 +2559,26 @@ document.addEventListener('click', async (event) => {
     const input = document.getElementById('note-input')
     const text = state.noteDraft && state.noteDraft.actId === actId ? state.noteDraft.text : input ? input.value : ''
     const res = await post('/api/note', { actId, note: text })
-    if (!res || res.error) return toast(res && res.error ? res.error : 'Notitie niet opgeslagen')
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        enqueue({ type: 'note', key: `note:${actId}`, url: '/api/note', payload: { actId, note: text } })
+        state.noteDraft = null
+        await fetchState(true)
+        toast('Notitie op dit toestel bewaard — gaat mee zodra je bereik hebt')
+        return
+      }
+      return toast(res && res.error ? res.error : 'Notitie niet opgeslagen')
+    }
     state.noteDraft = null
     await fetchState(true)
     toast(text.trim() ? 'Notitie bewaard' : 'Notitie gewist')
+    return
+  }
+
+  if (act === 'queue-flush') {
+    const sent = await flushQueue()
+    if (sent) return toast('Alles verzonden')
+    toast(state.queue.length ? 'Nog geen bereik — de invoer blijft bewaard' : 'Niets meer te verzenden')
     return
   }
 
@@ -2914,6 +2952,106 @@ document.addEventListener('change', (event) => {
   }
 })
 
+/* --------------------------- offline-wachtrij ----------------------------- */
+
+const QUEUE_KEY = 'll27:queue'
+
+function loadQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]')
+    if (!Array.isArray(raw)) return []
+    return raw.filter((op) => op && op.type && op.url && op.key && op.payload)
+  } catch {
+    return []
+  }
+}
+
+function persistQueue() {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(state.queue))
+  } catch {}
+}
+
+function enqueue(op) {
+  state.queue = upsertOp(state.queue, op)
+  persistQueue()
+  applyQueueToState()
+  render()
+}
+
+// Wat nog niet verzonden is, moet je wel zien: leg de lokale invoer over de
+// serverstand heen tot de wachtrij leeg is.
+function applyQueueToState() {
+  const me = state.data && state.data.me
+  if (!me) return
+  for (const op of state.queue) {
+    const actId = op.payload.actId
+    if (op.type === 'rating') {
+      const rows = state.data.ratings || (state.data.ratings = [])
+      const mine = (r) => r.user_id === me.id && r.act_id === actId
+      if (Number(op.payload.score) === 0) state.data.ratings = rows.filter((r) => !mine(r))
+      else {
+        const row = rows.find(mine)
+        if (row) row.score = Number(op.payload.score)
+        else rows.push({ user_id: me.id, act_id: actId, score: Number(op.payload.score), note: null, updated_at: op.at })
+      }
+    }
+    if (op.type === 'choice') {
+      const rows = state.data.choices || (state.data.choices = [])
+      const mine = (r) => r.user_id === me.id && r.act_id === actId
+      if (!op.payload.status) state.data.choices = rows.filter((r) => !mine(r))
+      else {
+        const row = rows.find(mine)
+        if (row) row.status = op.payload.status
+        else rows.push({ user_id: me.id, act_id: actId, status: op.payload.status })
+      }
+    }
+    if (op.type === 'note') {
+      const rows = state.data.notes || (state.data.notes = [])
+      const mine = (r) => r.user_id === me.id && r.act_id === actId
+      const text = String(op.payload.note || '')
+      if (!text.trim()) state.data.notes = rows.filter((r) => !mine(r))
+      else {
+        const row = rows.find(mine)
+        if (row) row.note = text
+        else rows.push({ user_id: me.id, act_id: actId, note: text })
+      }
+    }
+  }
+}
+
+// Wegschrijven zodra het kan, oudste eerst. Stopt bij de eerste storing: dan
+// blijft de rest in de wachtrij staan voor de volgende poging.
+async function flushQueue() {
+  if (state.flushing || !state.queue.length) return false
+  if (!state.data || !state.data.me) return false
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+  state.flushing = true
+  let sent = 0
+  try {
+    for (const op of [...state.queue]) {
+      const res = await post(op.url, op.payload)
+      if (res && res.error && shouldRetry(res)) break
+      state.queue = dropOp(state.queue, op.key)
+      persistQueue()
+      sent += 1
+    }
+  } finally {
+    state.flushing = false
+  }
+  if (sent) {
+    await fetchState(true)
+    render({ keepScroll: true })
+  }
+  return Boolean(sent)
+}
+
+function queueChip() {
+  const { count } = queueSummary(state.queue)
+  if (!count) return ''
+  return `<button class="queue-badge" data-act="queue-flush" aria-label="${count} nog niet verzonden" title="Nog niet verzonden — tik om te proberen">${count}<span>⏳</span></button>`
+}
+
 async function saveRating(actId, score) {
   const userId = state.data.me.id
   const existing = (state.data.ratings || []).find((r) => r.user_id === userId && r.act_id === actId)
@@ -2928,7 +3066,12 @@ async function saveRating(actId, score) {
 
   const res = await post('/api/rating', { actId, score })
   if (!res || res.error) {
-    toast('Niet opgeslagen — probeer opnieuw')
+    if (shouldRetry(res)) {
+      enqueue({ type: 'rating', key: `rating:${actId}`, url: '/api/rating', payload: { actId, score } })
+      toast('Op dit toestel bewaard — gaat mee zodra je bereik hebt')
+      return
+    }
+    toast(res && res.error ? res.error : 'Niet opgeslagen')
     await fetchState(true)
     return
   }
