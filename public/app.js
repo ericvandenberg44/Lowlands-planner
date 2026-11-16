@@ -477,10 +477,14 @@ function brandHero() {
 
 function dashboardView() {
   const partner = partnerName()
-  const acts = scheduled()
+  // Geruchten zijn geen artiesten: alle tellingen hieronder gaan over wat er
+  // bevestigd is. Het aantal geruchten staat er los bij.
+  const confirmed = confirmedActs()
+  const rumors = rumorActs()
+  const acts = confirmed.filter((a) => a.day != null)
   const favs = acts.filter((a) => myScore(a.id) === 5)
   const both = acts.filter((a) => myScore(a.id) >= 4 && partnerScore(a.id) >= 4)
-  const unrated = (state.data.acts || []).filter((a) => !a.cancelled && myScore(a.id) === 0).length
+  const unrated = confirmed.filter((a) => myScore(a.id) === 0).length
   const differ = acts.filter(disagree).length
 
   return `
@@ -494,6 +498,7 @@ function dashboardView() {
       <span><b>${both.length}</b> Beiden 4+</span>
       <span><b>${unrated}</b> Nog niet</span>
       <span><b>${differ}</b> Verschil</span>
+      <span><b>${rumors.length}</b> Geruchten</span>
     </div>
   `
 }
@@ -563,12 +568,13 @@ function tipsCard() {
 
 function artiestenView() {
   const q = state.query.trim().toLowerCase()
-  const everything = (state.data.acts || []).filter((a) => !a.cancelled)
-  // Geruchten horen niet tussen de bevestigde namen: de twee tabbladen splitsen
-  // de lijst, zodat je alleen geruchten ziet als je er zelf naartoe gaat.
-  const rumorTotal = everything.filter(isUnconfirmed).length
-  const confirmedTotal = everything.length - rumorTotal
-  const all = everything.filter((a) => (state.artStatus === 'gerucht' ? isUnconfirmed(a) : !isUnconfirmed(a)))
+  // Dezelfde splitsing als op het dashboard: bevestigd tegenover gerucht. De
+  // tabbladen zorgen dat je geruchten alleen ziet als je er zelf naartoe gaat.
+  const rumors = rumorActs()
+  const confirmed = confirmedActs()
+  const rumorTotal = rumors.length
+  const confirmedTotal = confirmed.length
+  const all = state.artStatus === 'gerucht' ? rumors : confirmed
   // Deze tab kijkt altijd over alle dagen; de lijst is per dag gegroepeerd.
   const base = all
   const matches = q
@@ -714,6 +720,16 @@ function isUnconfirmed(act) {
     status === 'gerucht' ||
     status === 'speculatie'
   )
+}
+
+// Bevestigde artiesten en geruchten op één plek, zodat het dashboard en de
+// artiestenlijst dezelfde grens trekken.
+function confirmedActs() {
+  return (state.data.acts || []).filter((a) => !a.cancelled && !isUnconfirmed(a))
+}
+
+function rumorActs() {
+  return (state.data.acts || []).filter((a) => !a.cancelled && isUnconfirmed(a))
 }
 
 function emptyArtView() {
