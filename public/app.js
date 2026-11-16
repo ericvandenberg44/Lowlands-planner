@@ -22,6 +22,7 @@ import {
   EXPECTED_SALE,
   OFFICIAL_TICKETS_URL,
   SALE_HISTORY,
+  TICKET_EDITION_YEAR,
   countdownParts,
   countdownText,
   officialFromState,
@@ -671,7 +672,7 @@ function ticketCard() {
     : '<p class="hint" style="margin:0">De tijd noemt lowlands.nl nog niet; zonder tijd geen aftelklok.</p>'
   return `<div class="card ticket-card" style="margin-top:12px">
     <div class="ticket-top">
-      <span class="label" style="margin-top:0">Kaartverkoop 2027</span>
+      <span class="label" style="margin-top:0">Kaartverkoop ${TICKET_EDITION_YEAR}</span>
       <span class="ticket-badge${status.confirmed ? ' official' : ''}">${esc(status.badge)}</span>
     </div>
     <p class="ticket-when"><b>${esc(when)}${target.time ? ` · ${esc(target.time)}` : ''}</b> <span class="hint">via ${esc(
@@ -684,13 +685,13 @@ function ticketCard() {
           ? `Bevestigd door lowlands.nl: <a href="${esc(source.link)}" target="_blank" rel="noopener noreferrer">${esc(
               source.title || 'het officiële bericht',
             )}</a> · ${esc(source.label)}`
-          : 'Bevestigd: lowlands.nl heeft de verkoop voor 2027 bekendgemaakt.'
+          : `Bevestigd: lowlands.nl heeft de verkoop voor ${TICKET_EDITION_YEAR} bekendgemaakt.`
         : `Geschat, <b>niet bevestigd</b>: ${
             stateSale && !stateSale.date
               ? `lowlands.nl meldt de verkoop wel, maar zonder datum die de app kan lezen — <a href="${esc(
                   stateSale.link || '',
                 )}" target="_blank" rel="noopener noreferrer">open het bericht</a>.`
-              : 'er staat nog geen officieel bericht over de verkoop van 2027 in de updates van lowlands.nl.'
+              : `er staat nog geen officieel bericht over de verkoop van ${TICKET_EDITION_YEAR} in de updates van lowlands.nl.`
           } ${reason}`
     }</p>
     <details class="ticket-history">
@@ -829,7 +830,14 @@ function weatherDayView(day) {
     const alert = advice.sun.level === 'alert' ? ' <span class="tag important">ZONNEBRAND</span>' : ''
     lines.push(`☀️ ${esc(advice.sun.text)}${alert}`)
   }
-  if (advice && advice.rain) lines.push(`🌧️ ${esc(advice.rain)}`)
+  // De uren waarop het nat wordt staan in dezelfde regel als het regenadvies,
+  // zodat er niet twee regenregels boven elkaar staan.
+  const windows = day.rainWindows || []
+  const peak = windows.reduce((top, window) => Math.max(top, window.peak), 0)
+  const when = windows.length
+    ? ` Regenuren: ${windows.map((window) => `${window.from}–${window.to}`).join(' · ')} (hoogste kans ${peak}%).`
+    : ''
+  if (advice && advice.rain) lines.push(`🌧️ ${esc(advice.rain + when)}`)
   if (advice && advice.clothing) lines.push(`🧥 ${esc(advice.clothing)}`)
   if (advice && advice.wind) lines.push(`💨 ${esc(advice.wind)}`)
   return `<div class="weather-day">
@@ -4087,11 +4095,17 @@ document.addEventListener('click', async (event) => {
     const res = await post('/api/news/refresh', {})
     await fetchState(true)
     if (!res) return toast('Vernieuwen mislukt')
-    if (res.added) return toast(`${res.added} nieuw bericht${res.added === 1 ? '' : 'en'} opgehaald`)
-    if (res.error) return toast(res.error)
-    if (state.offline) return toast('Geen verbinding — je ziet het laatst opgehaalde nieuws')
-    const seen = res.checked ? ` (${res.checked} berichten bekeken)` : ''
-    toast(`Geen nieuw Lowlands-nieuws bij de bron${seen}`)
+    // Een bron die antwoordt met een blokkade- of foutpagina is geen "niets
+    // nieuws": dat staat erbij, ook als een andere bron wel iets opleverde.
+    const messages = []
+    if (res.added) messages.push(`${res.added} nieuw bericht${res.added === 1 ? '' : 'en'} opgehaald`)
+    for (const source of res.sources || []) if (source.error) messages.push(source.error)
+    if (!messages.length && res.error) messages.push(res.error)
+    if (!messages.length && state.offline) messages.push('Geen verbinding — je ziet het laatst opgehaalde nieuws')
+    if (!messages.length) {
+      messages.push(`Geen nieuw Lowlands-nieuws bij de bron${res.checked ? ` (${res.checked} berichten bekeken)` : ''}`)
+    }
+    toast(messages.join(' — '))
     return
   }
 

@@ -27,13 +27,12 @@ import {
 import { MAP_HEIGHT, MAP_WIDTH, METERS_PER_PIXEL, insideMap, spotKind } from '../public/spots.js'
 // Waar de podia in kaartpixels staan, zodat een getikte plek dezelfde schaal gebruikt.
 import { STAGE_PIXELS } from './map-places.js'
+// De editie waar de kaartverkoop over gaat: dezelfde constante als de app.
+import { TICKET_EDITION_YEAR } from '../public/tickets.js'
 
 // De planner kan zelf ook bellen. Meldingen van de planner hebben deze id in
 // plaats van een account, zodat beide bellers hem zien.
 const PLANNER_ALERT_USER = 'planner'
-
-// De editie waar de kaartverkoopkaart over gaat.
-const TICKET_EDITION_YEAR = 2027
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -451,6 +450,15 @@ async function getState(env, user) {
     .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
     .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
 
+  // De kaart springt van GESCHAT naar BEVESTIGD op het moment dat hier een
+  // datum uit het officiële bericht komt. Dan belt de planner één keer, en die
+  // bel hoort meteen in deze stand te staan: de lijst hierboven is al gelezen.
+  const sale = officialSaleFromNews(visibleNews)
+  let alertRows = alerts
+  if (await alertSaleConfirmed(env, sale)) {
+    alertRows = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
+  }
+
   return json(
     {
       festival,
@@ -484,8 +492,8 @@ async function getState(env, user) {
       news: visibleNews,
       // De officiële verkoopdatum uit het nieuws van lowlands.nl zelf, zodat de
       // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
-      sale: officialSaleFromNews(visibleNews, { editionYear: TICKET_EDITION_YEAR }),
-      newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
+      sale,
+      newsAlerts: (alertRows.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
       // De tent: één punt voor jullie samen, of null als hij nog niet is vastgelegd.
       tent,
@@ -494,6 +502,26 @@ async function getState(env, user) {
     },
     200,
   )
+}
+
+// De sprong van GESCHAT naar BEVESTIGD is één bel: dezelfde planner-bel als bij
+// kaartverkoopnieuws, maar gekoppeld aan het officiële bericht waar de datum uit
+// komt. `sale_confirmed_alert` onthoudt dat de bel geweest is, zodat een
+// volgende stand of verversing stil blijft. Heeft dat bericht al een bel (omdat
+// het ook als kaartverkoopnieuws binnenkwam), dan komt er geen tweede.
+async function alertSaleConfirmed(env, sale) {
+  if (!sale || !sale.date) return false
+  if (await setting(env, 'sale_confirmed_alert')) return false
+  const row = await env.DB.prepare('SELECT id FROM news WHERE source_url = ?').bind(String(sale.link || '')).first()
+  if (!row) return false
+  const inserted = await env.DB.prepare(
+    `INSERT INTO news_alerts (news_id, user_id, created_at)
+     SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM news_alerts WHERE news_id = ? AND user_id = ?)`,
+  )
+    .bind(row.id, PLANNER_ALERT_USER, now(), row.id, PLANNER_ALERT_USER)
+    .run()
+  await setSetting(env, 'sale_confirmed_alert', String(row.id))
+  return Number((inserted.meta && inserted.meta.changes) || 0) > 0
 }
 
 async function join(env, user, data) {
@@ -1277,7 +1305,7 @@ function newsSources(env) {
         return list
           .map((source) => ({
             name: String(source.name || 'Bron').slice(0, 40),
-            type: source.type === 'html' ? 'html' : source.type === 'ticketmaster' ? 'ticketmaster' : 'rss',
+            type: source.type === 'html' || source.type === 'ticketmaster' ? source.type : 'rss',
             official: Boolean(source.official),
             urls: (Array.isArray(source.urls) ? source.urls : [source.url]).filter(Boolean).map(String),
             sitemap: source.sitemap ? String(source.sitemap) : null,
@@ -1337,21 +1365,28 @@ async function refreshNews(env) {
     } else if (source.type === 'ticketmaster') {
       // De concertenlijst achter de artiestpagina. Een 2027-event is nieuws,
       // ook als lowlands.nl nog niets zegt: daarom wordt zo'n bericht belangrijk
-      // en belt de planner.
+      // en belt de planner. Elke fout komt bij de bron te staan, zodat een
+      // dichte deur nooit als "niets nieuws" doorgaat.
+      const fail = (reason) => {
+        sourceError = `${source.name}: ${reason}`
+      }
       try {
         const res = await fetch(source.urls[0], { headers: { accept: 'application/json' } })
-        if (res.ok) {
-          reached = true
-          const events = ticketmasterItems(await res.text(), today)
-          checked += events.length
-          found = events.slice(0, 4)
+        if (!res.ok) {
+          fail(`HTTP ${res.status}`)
         } else {
-          sourceError = `${source.name}: HTTP ${res.status}`
+          reached = true
+          // `null` = geen leesbare JSON: een blokkade- of foutpagina.
+          const events = ticketmasterItems(await res.text(), today)
+          if (events === null) {
+            fail('geen leesbare JSON')
+          } else {
+            checked += events.length
+            found = events.slice(0, 4)
+          }
         }
       } catch {
-        // Volgende bron; de fout gaat mee naar buiten zodat een bron die niet
-        // antwoordt niet stilzwijgend als "niets nieuws" doorgaat.
-        sourceError = `${source.name}: niet bereikbaar`
+        fail('niet bereikbaar')
       }
     } else {
       // Eerst de eigen tagpagina van een bron, dan de brede feed als terugval.

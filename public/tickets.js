@@ -5,12 +5,17 @@
 
 export const OFFICIAL_TICKETS_URL = 'https://lowlands.nl/tickets/ticketinformatie'
 
+// Het jaar waar de kaartverkoop over gaat. Eén constante voor de app, de
+// worker en de nieuwslezer: de verkoop voor een editie ligt in of vlak voor
+// dat jaar, dus app en worker hoeven niet elk hun eigen 2027 te onthouden.
+export const TICKET_EDITION_YEAR = 2027
+
 // De verwachting: zaterdag 6 februari 2027 om 11:00 (Europe/Amsterdam, CET).
 // Onderbouwing: de zeven reguliere verkopen sinds 2019 begonnen alle op een
 // zaterdag in februari om 11:00. 6 februari 2027 is de eerste zaterdag van die
 // maand.
 export const EXPECTED_SALE = {
-  date: '2027-02-06',
+  date: `${TICKET_EDITION_YEAR}-02-06`,
   time: '11:00',
   seller: 'Ticketmaster',
 }
@@ -113,7 +118,6 @@ export function officialFromState(sale) {
       title: String(sale.title || ''),
       link: String(sale.link || ''),
       label: String(sale.sourceLabel || 'lowlands.nl'),
-      publishedAt: String(sale.publishedAt || '').slice(0, 10),
     },
   }
 }

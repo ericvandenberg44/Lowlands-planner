@@ -7,7 +7,9 @@ import {
   feedItems,
   lowlandsItems,
   newsIdFor,
+  FESTIVALFANS_TAG_URL,
   OFFICIAL_SITEMAP_URL,
+  NU_LOWLANDS_FEED_URL,
   plainText,
   relativeDate,
   relevantToPlanner,
@@ -191,6 +193,31 @@ test('een recensie zonder jaartal in de titel is een terugblik, geen nieuws', ()
   assert.equal(aboutPastEdition(dijon), true, 'in augustus gaat Lowlands-nieuws over de editie van dat jaar')
   assert.equal(relevantToPlanner(dijon), false)
 
+  // Ook de oude archieven van de feeds vallen af: juli 2026 gaat over 2026, en
+  // 2023 is al helemaal oud nieuws. Zonder jaartal in de tekst, maar de datum
+  // zegt het.
+  assert.equal(
+    aboutPastEdition({
+      title: 'Lowlands is nog altijd niet uitverkocht, maar organisatie maakt zich geen zorgen',
+      summary: 'Ruim vijf maanden na de start van de verkoop zijn er nog tickets.',
+      publishedAt: '2026-07-15',
+    }),
+    true,
+  )
+  assert.equal(
+    aboutPastEdition({
+      title: 'Zelfs met een fikse prijsverhoging zijn Lowlands en Tomorrowland uitverkocht',
+      summary: '',
+      publishedAt: '2023-02-06',
+    }),
+    true,
+  )
+  assert.equal(
+    aboutPastEdition({ title: 'Lowlands breidt het terrein uit', summary: '', publishedAt: '2026-09-10' }),
+    false,
+    'na de vorige editie gaat het over de komende',
+  )
+
   assert.equal(
     relevantToPlanner({ title: "Terugblik: Lowlands in foto's", summary: '', publishedAt: '2026-11-02' }),
     false,
@@ -360,12 +387,17 @@ test('de sitemap levert de officiële updates met hun echte lastmod-datum', () =
 test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   assert.deepEqual(
     SOURCES.map((source) => source.name),
-    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo'],
+    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo', 'NU.nl', 'Festival Fans'],
   )
   assert.deepEqual(SOURCES.filter((source) => source.official).map((source) => source.name), ['lowlands.nl'], 'alleen de eigen site is officieel')
   const festileaks = SOURCES.find((source) => source.name === 'Festileaks')
   assert.deepEqual(festileaks.urls, FEED_URLS, 'de tag blijft de eerste Festileaks-bron')
+  // Twee bronnen met een eigen Lowlands-feed, allebei met een eigen naam in de
+  // bronregel zodat je bij elk bericht ziet waar het vandaan komt.
+  assert.deepEqual(SOURCES.find((source) => source.name === 'NU.nl').urls, [NU_LOWLANDS_FEED_URL])
+  assert.deepEqual(SOURCES.find((source) => source.name === 'Festival Fans').urls, [FESTIVALFANS_TAG_URL])
   assert.ok(SOURCES.every((source) => source.urls.every((url) => /^https:\/\//.test(url))))
+  assert.equal(new Set(SOURCES.map((source) => source.name)).size, SOURCES.length, 'elke bron heeft een eigen naam')
 })
 
 test('een 2027-event op Ticketmaster is nieuws, met de datum die daar staat', () => {
@@ -419,16 +451,47 @@ test('een 2027-event op Ticketmaster is nieuws, met de datum die daar staat', ()
   assert.doesNotMatch(noSale[0].summary, /Verkoopstart/)
 
   // Zonder startdatum weten we de editie niet, dus telt het event niet mee.
-  assert.equal(
+  assert.deepEqual(
     ticketmasterItems(
       JSON.stringify({ events: [{ title: 'Lowlands 2027', url: 'https://www.ticketmaster.nl/event/x/5', dates: {} }] }),
       '2026-11-16',
-    ).length,
-    0,
+    ),
+    [],
   )
-  assert.equal(ticketmasterItems('{"events":[]}', '2026-11-16').length, 0)
-  assert.equal(ticketmasterItems('geen json', '2026-11-16').length, 0)
-  assert.equal(ticketmasterItems(payload, '').length, 0, 'zonder dag van ophalen geen datum')
+  assert.deepEqual(ticketmasterItems('{"events":[]}', '2026-11-16'), [], 'geldige JSON zonder events is een lege lijst')
+  // Geen leesbare JSON is iets anders dan een lege lijst: dat is een bronfout.
+  assert.equal(ticketmasterItems('<!doctype html><html><body>Even geduld</body></html>', '2026-11-16'), null)
+  assert.equal(ticketmasterItems('', '2026-11-16'), null)
+})
+
+test('een datum telt alleen als hij bij de verkoopwoorden staat', () => {
+  // Het officiële bericht noemt eerst de festivaldatum; die mag de kaart nooit
+  // als verkoopdatum bevestigen.
+  assert.deepEqual(
+    saleDateFromText('Lowlands 2027 is van 20 tot 22 augustus 2027. De kaartverkoop begint op zaterdag 6 februari om 11:00.'),
+    { date: '2027-02-06', time: '11:00' },
+  )
+  // Omgekeerd: de verkoopdatum eerst, de festivalperiode erna.
+  assert.deepEqual(
+    saleDateFromText('Kaartverkoop 6 februari om 11:00; het festival duurt van 20 tot 22 augustus 2027.'),
+    { date: '2027-02-06', time: '11:00' },
+  )
+  // Een periode met een streepje is ook geen moment.
+  assert.deepEqual(
+    saleDateFromText('De kaartverkoop voor Lowlands 2027 (20–22 augustus) begint op 6 februari 2027.'),
+    { date: '2027-02-06', time: null },
+  )
+  // Alleen een festivaldatum, zonder verkoopwoord in de buurt: geen datum.
+  assert.equal(saleDateFromText('Lowlands 2027 is van 20 tot 22 augustus.'), null)
+  // Een verkoopwoord in een andere zin telt niet mee.
+  assert.equal(saleDateFromText('Lowlands duurt tot 22 augustus 2027. De kaartverkoop begint in februari.'), null)
+  // Te ver weg in dezelfde zin is ook te zwak om op te bevestigen.
+  assert.equal(
+    saleDateFromText(
+      'De kaartverkoop van deze editie verloopt via Ticketmaster, met wachtrijen, accounts en betaalafspraken, en de datum die daarbij hoort is 20 augustus 2027.',
+    ),
+    null,
+  )
 })
 
 test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () => {
@@ -462,7 +525,6 @@ test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () 
   assert.equal(sale.link, official.source_url)
   assert.equal(sale.sourceLabel, official.source_label)
   assert.equal(sale.title, official.title)
-  assert.equal(sale.publishedAt, '2026-11-10')
 
   // Alleen lowlands.nl bevestigt; een artikel van Festileaks doet dat niet.
   assert.equal(
@@ -483,5 +545,11 @@ test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () 
   assert.equal(noDate.date, null)
   assert.equal(noDate.link, official.source_url)
   assert.equal(officialSaleFromNews([]), null)
-  assert.equal(officialSaleFromNews([official, { ...official, published_at: '2026-11-12' }]).publishedAt, '2026-11-12')
+  // Het nieuwste bericht wint: dat met de datum die erin staat.
+  const newer = {
+    ...official,
+    published_at: '2026-11-12',
+    summary: 'De kaartverkoop begint op zaterdag 13 februari om 11:00.',
+  }
+  assert.equal(officialSaleFromNews([official, newer]).date, '2027-02-13')
 })

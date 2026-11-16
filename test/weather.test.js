@@ -9,6 +9,7 @@ import {
   daysBetween,
   forecastOpensOn,
   forecastStatus,
+  rainWindows,
   weatherAdvice,
   weatherCodeText,
   weatherDays,
@@ -118,8 +119,45 @@ test('de dag van de verwachting heeft temperatuur door de dag, neerslag, wolken,
     ],
   )
   assert.equal(first.slots[0].rain, 40)
+  assert.deepEqual(
+    first.rainWindows.map((window) => [window.from, window.to, window.peak]),
+    [
+      ['09:00', '10:00', 40],
+      ['15:00', '16:00', 40],
+      ['19:00', '20:00', 40],
+      ['23:00', '00:00', 40],
+    ],
+    'elk nat uur is een tijdvak als de uren ertussen droog zijn',
+  )
   assert.equal(weatherDays({}, dates).length, 0, 'zonder gegevens geen dagen')
   assert.equal(weatherDays(payloadFor(dates), ['2027-08-20']).length, 1)
+})
+
+test('regenuren worden tijdvakken, met de hoogste kans erbij', () => {
+  const hourly = {
+    time: Array.from({ length: 10 }, (_, index) => `2027-08-21T${String(12 + index).padStart(2, '0')}:00`),
+    precipitation_probability: [10, 45, 60, 65, 30, 55, 50, 20, 80, 0],
+  }
+  assert.deepEqual(rainWindows(hourly, '2027-08-21'), [
+    { from: '13:00', to: '16:00', peak: 65 },
+    { from: '17:00', to: '19:00', peak: 55 },
+    { from: '20:00', to: '21:00', peak: 80 },
+  ])
+  assert.deepEqual(
+    rainWindows(hourly, '2027-08-21', 60),
+    [
+      { from: '14:00', to: '16:00', peak: 65 },
+      { from: '20:00', to: '21:00', peak: 80 },
+    ],
+    'een hogere grens laat de lichte buien vallen',
+  )
+  assert.deepEqual(rainWindows(hourly, '2027-08-22'), [], 'een dag zonder uren heeft geen tijdvakken')
+  assert.deepEqual(rainWindows(null, '2027-08-21'), [])
+  assert.deepEqual(
+    rainWindows({ time: ['2027-08-21T23:00'], precipitation_probability: [70] }, '2027-08-21'),
+    [{ from: '23:00', to: '00:00', peak: 70 }],
+    'het laatste uur loopt tot middernacht',
+  )
 })
 
 test('het advies volgt vaste regels: zonnebrand, kleding, regen en wind', () => {

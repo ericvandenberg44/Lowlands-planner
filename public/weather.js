@@ -89,6 +89,36 @@ function number(value) {
   return Number.isFinite(n) ? n : null
 }
 
+// De grens waarop een uur als regen-uur telt: dezelfde 40% die het dagadvies
+// "kans op buien" noemt, zodat de tijdvakken en het advies dezelfde taal
+// spreken. Eronder is het "waarschijnlijk droog" en heeft een tijdvak geen zin.
+export const RAIN_WINDOW_CHANCE = 40
+
+// Op welke uren wordt er regen verwacht? Uit de uurlijkse kansen van de
+// weerdienst zelf: aaneengesloten uren boven de grens worden één tijdvak, en
+// `peak` is de hoogste kans daarin. Een droog uur ertussen maakt er twee — de
+// app verzint geen doorlopende bui waar de cijfers een gaatje laten.
+export function rainWindows(hourly, date, chance = RAIN_WINDOW_CHANCE) {
+  const times = Array.isArray(hourly && hourly.time) ? hourly.time : []
+  const values = Array.isArray(hourly && hourly.precipitation_probability) ? hourly.precipitation_probability : []
+  const windows = []
+  for (let hour = 0; hour < 24; hour += 1) {
+    const at = times.indexOf(`${String(date || '')}T${String(hour).padStart(2, '0')}:00`)
+    if (at === -1) continue
+    const value = number(values[at])
+    if (value === null || value < chance) continue
+    const last = windows[windows.length - 1]
+    if (last && last.end === hour) {
+      last.end = hour + 1
+      last.peak = Math.max(last.peak, value)
+    } else {
+      windows.push({ from: hour, end: hour + 1, peak: value })
+    }
+  }
+  const clock = (hour) => `${String(hour % 24).padStart(2, '0')}:00`
+  return windows.map((window) => ({ from: clock(window.from), to: clock(window.end), peak: Math.round(window.peak) }))
+}
+
 // De momenten waarop je op het terrein bent: aankomst in de ochtend, de hete
 // middag, de avond en de nacht. De uren komen uit de uurlijkse reeks van de
 // weerdienst zelf; ontbreekt een uur, dan valt dat moment weg.
@@ -137,6 +167,7 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
       uv: number(daily.uv_index_max && daily.uv_index_max[index]),
       sunshineHours: sunshine === null ? null : Math.round((sunshine / 3600) * 10) / 10,
       slots,
+      rainWindows: rainWindows(hourly, date),
     })
   }
   return rows

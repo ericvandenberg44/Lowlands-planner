@@ -7,6 +7,8 @@
 //
 // Puur en zonder netwerk, zodat het te testen is (test/news-feed.test.js).
 
+import { TICKET_EDITION_YEAR } from '../public/tickets.js'
+
 const MONTHS = [
   'januari',
   'februari',
@@ -41,6 +43,12 @@ export const LOWLANDS_MENTION = /\blowlands\b/i
 export const TICKETMASTER_ARTIST_URL = 'https://www.ticketmaster.nl/artist/lowlands-festival-tickets/877267'
 export const TICKETMASTER_EVENTS_URL =
   'https://www.ticketmaster.nl/api/search/events/artist/877267?countryCodes=NL&page=0&productStatuses=onsale,offsale,rescheduled&spanMultipleDays=no'
+// Twee bronnen die Lowlands niet als bijzaak in een algemene feed hebben:
+// NU.nl houdt een eigen dossier bij met een feed, Festival Fans een Lowlands-tag.
+// Allebei geven ze titel, link en publicatiedatum; elk bericht houdt zijn eigen
+// bronregel ("NU.nl, 23 augustus 2026"), zodat je ziet waar het vandaan komt.
+export const NU_LOWLANDS_FEED_URL = 'https://www.nu.nl/rss/lowlands-festival'
+export const FESTIVALFANS_TAG_URL = 'https://festivalfans.nl/tag/lowlands/feed/'
 export const OFFICIAL_UPDATES_URL = 'https://lowlands.nl/updates/'
 // Terugval als de updates-pagina ooit anders in elkaar zit en geen kaarten meer
 // oplevert: de sitemap noemt elke update met zijn echte <lastmod>.
@@ -57,6 +65,8 @@ export const SOURCES = [
     official: false,
     urls: ['https://www.festivalinfo.nl/rss/FestivalinfoNewsRSS.xml'],
   },
+  { name: 'NU.nl', type: 'rss', official: false, urls: [NU_LOWLANDS_FEED_URL] },
+  { name: 'Festival Fans', type: 'rss', official: false, urls: [FESTIVALFANS_TAG_URL] },
 ]
 
 // Alleen echte artikelen, geen festivalpagina's, tagpagina's of overzichten die
@@ -137,22 +147,26 @@ function lowlandsYears(text) {
 // aftermovie of fotoserie kan niet over een editie gaan die nog moet komen.
 const RETROSPECTIVE = /\b(recensie|recensies|review|reviews|verslag|terugblik|nabeschouwing|aftermovie|hoogtepunten|fotoreportage|foto['’]s|in beeld|gezien:)/i
 
-// Lowlands valt altijd in augustus. Een bericht dat Lowlands noemt en in een
-// augustus van een eerder jaar verscheen, gaat over de editie van dat jaar — die
-// is dan al geweest. Zo vallen ook de recensies van OOR en 3voor12 af die geen
-// jaartal in de titel noemen.
-function publishedInPastAugust(item, currentYear) {
+// Lowlands valt in augustus. Een bericht dat vóór september van het jaar
+// daarvoor verscheen, kan niet over de komende editie gaan — de vorige editie
+// moest toen nog beginnen. Zo vallen ook de oude archieven van RSS-feeds af
+// (een bericht uit juli 2026 over "Lowlands" gaat over 2026, niet over 2027) en
+// de recensies van OOR en 3voor12 zonder jaartal in de titel.
+function publishedBeforeLastEdition(item, currentYear) {
   const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(item.publishedAt || ''))
   if (!match) return false
-  return Number(match[2]) === 8 && Number(match[1]) < currentYear
+  const year = Number(match[1])
+  const month = Number(match[2])
+  if (year < currentYear - 1) return true
+  return year === currentYear - 1 && month < 9
 }
 
 // Gaat dit bericht over een editie die al geweest is? Het jaartal mag in de
 // titel of de inleiding staan; zonder jaartal verraden een terugblik-woord of
-// een publicatiedatum in een eerdere augustus de oude editie. Noemt een bericht
+// een publicatiedatum van vóór de vorige editie de oude editie. Noemt een bericht
 // de komende editie wél ergens ("vlekkenplannen voor 2027"), dan telt het mee —
 // ook als het daarnaast terugkijkt op de vorige editie.
-export function aboutPastEdition(item, currentYear = 2027) {
+export function aboutPastEdition(item, currentYear = TICKET_EDITION_YEAR) {
   const text = `${String(item.title || '')} ${String(item.summary || '')}`
   const years = lowlandsYears(text)
   const upcomingNamed =
@@ -160,14 +174,14 @@ export function aboutPastEdition(item, currentYear = 2027) {
   // "Lowlands 2026 in foto's, volgend jaar weer" blijft een terugblik.
   if (RETROSPECTIVE.test(text) && !years.some((year) => year >= currentYear)) return true
   if (years.length) return !upcomingNamed
-  return publishedInPastAugust(item, currentYear) && !upcomingNamed
+  return publishedBeforeLastEdition(item, currentYear) && !upcomingNamed
 }
 
 // Gaat dit bericht over de editie die nog moet komen? Lowlands in de titel telt,
 // en anders een samenvatting die Lowlands <huidige editie> noemt. Een bericht
 // over een editie die al geweest is ("Lowlands 2026 in foto's", of een recensie
 // zonder jaartal) is een terugblik en geen nieuws voor de planning.
-export function relevantToPlanner(item, currentYear = 2027) {
+export function relevantToPlanner(item, currentYear = TICKET_EDITION_YEAR) {
   const title = String(item.title || '')
   const summary = String(item.summary || '')
   const titleHit = LOWLANDS_MENTION.test(title)
@@ -236,7 +250,7 @@ export function updateCards(html) {
 
 // Klaar om te bewaren: kaarten met een titel én een datum. De leeftijd zegt de
 // site zelf; die rekenen we om naar de dag waarop we ophalen.
-export function updateItems(html, today, currentYear = 2027) {
+export function updateItems(html, today, currentYear = TICKET_EDITION_YEAR) {
   return updateCards(html)
     .map((card) => ({ title: card.title, summary: card.summary, link: card.link, publishedAt: relativeDate(card.age, today) }))
     // Ook de eigen site blikt soms terug ("De Lowlands 2026 Aftermovie"): dat
@@ -256,7 +270,7 @@ function sitemapTitle(link) {
 // /updates/ is een officieel bericht. De index /updates/ zelf telt niet mee, en
 // een entry zonder lastmod levert geen datum op — liever geen bericht dan een
 // verzonnen datum. Dezelfde regel voor oude edities geldt hier ook.
-export function sitemapItems(xml, limit = 6, currentYear = 2027) {
+export function sitemapItems(xml, limit = 6, currentYear = TICKET_EDITION_YEAR) {
   const blocks = String(xml || '').match(/<url\b[\s\S]*?<\/url>/gi) || []
   const items = []
   for (const block of blocks) {
@@ -285,7 +299,7 @@ function upcomingYearMentioned(text, currentYear) {
   return new RegExp(`(\\b${currentYear}\\b|['’]${short}\\b|\\bll${short}\\b)`, 'i').test(text)
 }
 
-export function ticketSaleNews(item, { official = false, currentYear = 2027 } = {}) {
+export function ticketSaleNews(item, { official = false, currentYear = TICKET_EDITION_YEAR } = {}) {
   const text = `${String(item.title || '')} ${String(item.summary || '')}`
   if (!TICKET_SALE.test(text)) return false
   // Wat lowlands.nl zelf plaatst hoeft Lowlands niet in de titel te noemen; bij
@@ -297,64 +311,43 @@ export function ticketSaleNews(item, { official = false, currentYear = 2027 } = 
   return Boolean(stamp) && Number(stamp[1]) === currentYear && Number(stamp[2]) <= 7
 }
 
-// De concertenlijst van Ticketmaster is JSON. Kapotte of onbekende inhoud
-// levert niets op; alleen de velden die er echt staan komen eruit.
-export function ticketmasterEvents(payload) {
-  let data = payload
-  if (typeof payload === 'string') {
-    try {
-      data = JSON.parse(payload)
-    } catch {
-      return []
-    }
+// De concertenlijst van Ticketmaster, als berichten. Eén functie doet het hele
+// werk: JSON lezen, de Lowlands-events van de komende editie eruit halen en er
+// een bericht van maken met de datums die Ticketmaster zelf noemt.
+//
+// `null` betekent: geen leesbare JSON. Een blokkade- of foutpagina is een
+// bronfout, geen lege lijst — anders lijkt een dichte deur op "niets nieuws".
+// `[]` betekent: geldige JSON, maar geen event dat meetelt. Elk event is een
+// gerucht: Ticketmaster is niet de organisatie, dus lowlands.nl heeft het nog
+// niet bevestigd. `sale` laat de planner bellen, net als bij kaartverkoopnieuws.
+export function ticketmasterItems(text, today, currentYear = TICKET_EDITION_YEAR) {
+  let data
+  try {
+    data = JSON.parse(String(text || ''))
+  } catch {
+    return null
   }
-  const events = Array.isArray(data && data.events) ? data.events : []
   const items = []
-  for (const event of events) {
-    const title = String((event && (event.title || event.name)) || '').trim()
+  for (const event of Array.isArray(data && data.events) ? data.events : []) {
+    const title = String((event && event.title) || '').trim()
     const link = String((event && event.url) || '').trim()
+    if (!title || !LOWLANDS_MENTION.test(title) || !/^https?:\/\//i.test(link)) continue
+    // Zonder startdatum weten we de editie niet, en een event van een vorige
+    // editie is geen nieuws meer.
     const dates = (event && event.dates) || {}
-    const venue = [(event && event.venue && event.venue.name) || '', (event && event.venue && event.venue.city) || '']
+    const startDate = String(dates.startDate || '').slice(0, 10)
+    if (!startDate || Number(startDate.slice(0, 4)) < currentYear) continue
+    const onsaleDate = String(dates.onsaleDate || '').slice(0, 10)
+    const venue = [(event.venue && event.venue.name) || '', (event.venue && event.venue.city) || '']
       .filter(Boolean)
       .join(', ')
-    if (!title || !/^https?:\/\//i.test(link)) continue
+    const where = [dutchDate(startDate), venue].filter(Boolean).join(' · ')
+    const sale = onsaleDate ? ` Verkoopstart volgens Ticketmaster: ${dutchDate(onsaleDate)}.` : ''
     items.push({
       title,
+      summary: `${where ? where + '.' : ''}${sale} Ticketmaster noemt dit event zelf; lowlands.nl heeft het nog niet bevestigd.`.trim(),
       link,
-      startDate: String(dates.startDate || '').slice(0, 10),
-      onsaleDate: String(dates.onsaleDate || '').slice(0, 10),
-      venue,
-    })
-  }
-  return items
-}
-
-// Zodra Ticketmaster een Lowlands-event van de komende editie noemt, is dat
-// nieuws: de festivaldatums en de verkoopstart staan er dan, eerder dan op
-// lowlands.nl. Zonder startdatum telt een event niet mee, want dan weten we
-// niet over welke editie het gaat. `sale` zegt de verversing dat dit bericht
-// de bel mag laten rinkelen, net als bij kaartverkoopnieuws uit de feeds.
-export function ticketmasterItems(payload, today, currentYear = 2027) {
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(today || '')) ? String(today) : ''
-  if (!day) return []
-  const seen = new Set()
-  const items = []
-  for (const event of ticketmasterEvents(payload)) {
-    if (!LOWLANDS_MENTION.test(event.title)) continue
-    if (!event.startDate || Number(event.startDate.slice(0, 4)) < currentYear) continue
-    if (seen.has(event.title)) continue
-    seen.add(event.title)
-    const where = [dutchDate(event.startDate), event.venue].filter(Boolean).join(' · ')
-    const sale = event.onsaleDate ? ` Verkoopstart volgens Ticketmaster: ${dutchDate(event.onsaleDate)}.` : ''
-    items.push({
-      title: event.title,
-      summary:
-        `${where ? where + '.' : ''}${sale} Ticketmaster noemt dit event zelf; lowlands.nl hoeft het nog niet gemeld te hebben.`.trim(),
-      link: event.link,
-      publishedAt: day,
-      // Ticketmaster is niet de organisatie: het event staat er wel, maar
-      // lowlands.nl heeft het nog niet bevestigd. Daarom een gerucht, geen
-      // officieel bericht.
+      publishedAt: String(today || ''),
       kind: 'gerucht',
       sale: true,
     })
@@ -378,38 +371,87 @@ const MONTH_NUMBERS = {
 }
 const MONTH_WORDS = Object.keys(MONTH_NUMBERS).join('|')
 
-// De verkoopdatum uit een bericht halen: alleen een datum die er echt staat
-// ("zaterdag 6 februari 2027", "06-02-2027"). Zonder jaartal geldt het
-// editiejaar — de verkoop voor een editie ligt altijd in of vlak voor dat jaar.
-// Een onmogelijke datum (31 februari) levert niets op, en de tijd alleen als
-// hij bij de datum staat ("om 11:00", "11.00 uur", "11 uur").
-export function saleDateFromText(text, editionYear = 2027) {
-  const value = String(text || '')
-  let day = null
-  let month = null
-  let year = null
-  let at = 0
-  const named = new RegExp(`\\b(\\d{1,2})\\s+(${MONTH_WORDS})\\s*(\\d{4})?`, 'i').exec(value)
-  if (named) {
-    day = Number(named[1])
-    month = MONTH_NUMBERS[named[2].toLowerCase()]
-    year = named[3] ? Number(named[3]) : null
-    at = named.index
-  } else {
-    const numeric = /\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/.exec(value)
-    if (numeric) {
-      day = Number(numeric[1])
-      month = Number(numeric[2])
-      year = Number(numeric[3])
-      at = numeric.index
-    }
+// De woorden die van een datum een verkoopdatum maken. Noemt een bericht eerst
+// de festivaldatum, dan staat die te ver van deze woorden af (of in een andere
+// zin) en telt hij niet mee. Zonder dit onderscheid zou de kaart de verkeerde
+// datum bevestigen.
+const SALE_WORD = /\b(kaartverkoop|ticketverkoop|verkoopstart|verkoop|tickets?|te koop)\b/gi
+
+// Meer tekens tussen het verkoopwoord en de datum is het verband te zwak om een
+// kaart op te bevestigen; dan blijft de app bij de verwachting.
+const SALE_REACH = 80
+
+// "van 20 tot 22 augustus" of "(20–22 augustus)" is een periode, geen moment;
+// de datum die daar staat is de festivaldatum.
+const RANGE_BEFORE = /(\b(?:tot|t\/m)\s+|\d{1,2}\s*[–—-]\s*)$/i
+
+// Alles wat op een datum lijkt, met zijn plek in de tekst. Kandidaten, nog geen
+// verkoopdata.
+function dateCandidates(value) {
+  const named = new RegExp(`\\b(\\d{1,2})\\s+(${MONTH_WORDS})\\s*(\\d{4})?`, 'gi')
+  const numeric = /\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/g
+  const found = []
+  for (const match of value.matchAll(named)) {
+    found.push({
+      day: Number(match[1]),
+      month: MONTH_NUMBERS[match[2].toLowerCase()],
+      year: match[3] ? Number(match[3]) : null,
+      index: match.index,
+      length: match[0].trimEnd().length,
+    })
   }
-  if (!day || !month) return null
-  if (year === null) year = Number(editionYear)
-  if (!Number.isInteger(year) || year < 2019 || year > 2100) return null
-  const stamp = new Date(Date.UTC(year, month - 1, day))
-  if (stamp.getUTCFullYear() !== year || stamp.getUTCMonth() !== month - 1 || stamp.getUTCDate() !== day) return null
-  const near = value.slice(at, at + 120)
+  for (const match of value.matchAll(numeric)) {
+    found.push({
+      day: Number(match[1]),
+      month: Number(match[2]),
+      year: Number(match[3]),
+      index: match.index,
+      length: match[0].length,
+    })
+  }
+  return found.sort((a, b) => a.index - b.index)
+}
+
+// De afstand tot het dichtstbijzijnde verkoopwoord in dezelfde zin. Een punt,
+// vraagteken of uitroepteken ertussen betekent: andere zin, dus geen verband.
+function saleGap(value, candidate) {
+  const start = candidate.index
+  const end = start + candidate.length
+  let best = Infinity
+  for (const match of value.matchAll(SALE_WORD)) {
+    const wordStart = match.index
+    const wordEnd = wordStart + match[0].length
+    const before = wordEnd <= start
+    const between = before ? value.slice(wordEnd, start) : value.slice(end, wordStart)
+    if (/[.!?]/.test(between)) continue
+    const gap = before ? start - wordEnd : wordStart - end
+    if (gap >= 0 && gap < best) best = gap
+  }
+  return best
+}
+
+// De verkoopdatum uit een bericht halen: alleen een datum die er echt staat
+// ("zaterdag 6 februari 2027", "06-02-2027") én die bij de verkoopwoorden in
+// de buurt staat. Zonder jaartal geldt het editiejaar — de verkoop voor een
+// editie ligt altijd in of vlak voor dat jaar. Een onmogelijke datum (31
+// februari) levert niets op, en de tijd alleen als hij bij de datum staat
+// ("om 11:00", "11.00 uur", "11 uur").
+export function saleDateFromText(text, editionYear = TICKET_EDITION_YEAR) {
+  const value = String(text || '')
+  let pick = null
+  for (const candidate of dateCandidates(value)) {
+    if (RANGE_BEFORE.test(value.slice(Math.max(0, candidate.index - 12), candidate.index))) continue
+    const gap = saleGap(value, candidate)
+    if (gap > SALE_REACH) continue
+    const year = candidate.year === null ? Number(editionYear) : candidate.year
+    if (!Number.isInteger(year) || year < 2019 || year > 2100) continue
+    const stamp = new Date(Date.UTC(year, candidate.month - 1, candidate.day))
+    if (stamp.getUTCFullYear() !== year || stamp.getUTCMonth() !== candidate.month - 1 || stamp.getUTCDate() !== candidate.day) continue
+    if (!pick || gap < pick.gap) pick = { ...candidate, year, gap }
+  }
+  if (!pick) return null
+
+  const near = value.slice(pick.index, pick.index + 120)
   const clock = /\b(\d{1,2})[:.](\d{2})(?:\s*uur)?/.exec(near) || /\b(\d{1,2})\s*uur\b/.exec(near)
   let time = null
   if (clock) {
@@ -419,7 +461,7 @@ export function saleDateFromText(text, editionYear = 2027) {
       time = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
     }
   }
-  const date = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const date = `${String(pick.year).padStart(4, '0')}-${String(pick.month).padStart(2, '0')}-${String(pick.day).padStart(2, '0')}`
   return { date, time }
 }
 
@@ -429,7 +471,7 @@ export function saleDateFromText(text, editionYear = 2027) {
 // bericht de kaart vanzelf op bevestigd.
 // Bestaat er wel zo'n bericht zonder leesbare datum, dan komt dat terug met
 // date: null — de kaart zegt dan eerlijk dat de datum er nog niet is.
-export function officialSaleFromNews(rows, { editionYear = 2027 } = {}) {
+export function officialSaleFromNews(rows, { editionYear = TICKET_EDITION_YEAR } = {}) {
   const list = Array.isArray(rows) ? rows : []
   const candidates = list
     .filter((row) => {
@@ -449,7 +491,6 @@ export function officialSaleFromNews(rows, { editionYear = 2027 } = {}) {
         title: String(row.title || ''),
         link: String(row.source_url || ''),
         sourceLabel: String(row.source_label || 'lowlands.nl'),
-        publishedAt: row.published_at ? String(row.published_at).slice(0, 10) : null,
       }
     }
   }
@@ -460,7 +501,6 @@ export function officialSaleFromNews(rows, { editionYear = 2027 } = {}) {
     title: String(first.title || ''),
     link: String(first.source_url || ''),
     sourceLabel: String(first.source_label || 'lowlands.nl'),
-    publishedAt: first.published_at ? String(first.published_at).slice(0, 10) : null,
   }
 }
 
