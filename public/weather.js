@@ -72,7 +72,7 @@ export function weatherUrl(days = LOWLANDS_DAYS, place = WEATHER_PLACE) {
     latitude: String(place.lat),
     longitude: String(place.lon),
     daily:
-      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,cloud_cover_mean,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max,sunshine_duration',
+      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,cloud_cover_mean,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max',
     hourly: 'temperature_2m,precipitation_probability,cloud_cover,wind_speed_10m,uv_index',
     timezone: 'Europe/Amsterdam',
     start_date: list[0],
@@ -144,23 +144,9 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
   for (const date of wanted) {
     const index = dailyTimes.indexOf(date)
     if (index === -1) continue
-    const slots = []
-    for (const slot of DAY_SLOTS) {
-      const hour = String(slot.hour).padStart(2, '0')
-      const at = times.findIndex((t) => String(t) === `${date}T${hour}:00`)
-      if (at === -1) continue
-      slots.push({
-        key: slot.key,
-        temp: number(hourly.temperature_2m && hourly.temperature_2m[at]),
-        rain: number(hourly.precipitation_probability && hourly.precipitation_probability[at]),
-        cloud: number(hourly.cloud_cover && hourly.cloud_cover[at]),
-        wind: number(hourly.wind_speed_10m && hourly.wind_speed_10m[at]),
-        uv: number(hourly.uv_index && hourly.uv_index[at]),
-      })
-    }
-    const sunshine = number(daily.sunshine_duration && daily.sunshine_duration[index])
-    // Alle uren van de dag, voor de grafiek in de kaart. Ontbreekt een uur, dan
-    // valt het weg; de grafiek laat het gat zien in plaats van het te vullen.
+    // Eén pass over de uren van deze dag: de grafiek heeft ze allemaal nodig en
+    // de vier momenten komen er zo uit. Ontbreekt een uur, dan valt het weg; de
+    // grafiek laat het gat zien in plaats van het te vullen.
     const hours = []
     for (let hour = 0; hour < 24; hour += 1) {
       const at = times.indexOf(`${date}T${String(hour).padStart(2, '0')}:00`)
@@ -171,6 +157,12 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
         rain: number(hourly.precipitation_probability && hourly.precipitation_probability[at]),
       })
     }
+    // De momenten tonen alleen de temperatuur; de rest van de cijfers staat al
+    // in de dagregel eronder. Ongebruikte velden worden niet berekend.
+    const slots = DAY_SLOTS.map((slot) => {
+      const entry = hours.find((hour) => hour.hour === slot.hour)
+      return entry ? { key: slot.key, temp: entry.temp } : null
+    }).filter(Boolean)
     rows.push({
       date,
       code: number(daily.weather_code && daily.weather_code[index]),
@@ -182,7 +174,6 @@ export function weatherDays(payload, days = LOWLANDS_DAYS) {
       wind: number(daily.wind_speed_10m_max && daily.wind_speed_10m_max[index]),
       gusts: number(daily.wind_gusts_10m_max && daily.wind_gusts_10m_max[index]),
       uv: number(daily.uv_index_max && daily.uv_index_max[index]),
-      sunshineHours: sunshine === null ? null : Math.round((sunshine / 3600) * 10) / 10,
       slots,
       hours,
       rainWindows: rainWindows(hourly, date),

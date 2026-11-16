@@ -75,6 +75,14 @@ function clock(hour) {
   return `${String(hour % 24).padStart(2, '0')}:00`
 }
 
+// De grafiek met de legenda eronder. De legenda hoort bij de grafiek, dus staat
+// hij hier en niet in de kaart: één plek die weet wat de lijn en de balken zijn.
+export function weatherChartHtml(day) {
+  const svg = tempChartSvg(day)
+  if (!svg) return ''
+  return `${svg}<p class="weather-legend">lijn: temperatuur · balken: neerslagkans · <span>de uren van de weerdienst</span></p>`
+}
+
 // De temperatuur door de dag als lijn, met de neerslagkans als balken onder de
 // nullijn. De punten volgen de uren van de weerdienst; een ontbrekend uur wordt
 // overgeslagen in plaats van ingevuld. Zonder twee temperaturen is er geen

@@ -30,7 +30,6 @@ function payloadFor(dates) {
     wind_speed_10m_max: dates.map(() => 22.2),
     wind_gusts_10m_max: dates.map(() => 41.8),
     uv_index_max: dates.map(() => 6.2),
-    sunshine_duration: dates.map(() => 18000),
   }
   const hourly = {
     time: [],
@@ -109,7 +108,7 @@ test('de dag van de verwachting heeft temperatuur door de dag, neerslag, wolken,
   assert.equal(first.wind, 22.2)
   assert.equal(first.gusts, 41.8)
   assert.equal(first.uv, 6.2)
-  assert.equal(first.sunshineHours, 5)
+  assert.equal('sunshineHours' in first, false, 'zonuren worden niet berekend als niets ze toont')
   assert.deepEqual(
     first.slots.map((slot) => [slot.key, slot.temp]),
     [
@@ -119,7 +118,7 @@ test('de dag van de verwachting heeft temperatuur door de dag, neerslag, wolken,
       ['nacht', 14.4],
     ],
   )
-  assert.equal(first.slots[0].rain, 40)
+  assert.deepEqual(Object.keys(first.slots[0]), ['key', 'temp'], 'de momenten tonen alleen de temperatuur')
   assert.deepEqual(
     first.rainWindows.map((window) => [window.from, window.to, window.peak]),
     [

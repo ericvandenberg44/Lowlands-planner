@@ -6,7 +6,7 @@
 import { LOWLANDS_DAYS, WEATHER_PLACE, WEATHER_SOURCE, beaufort, weatherAdvice, weatherCodeText } from './weather.js'
 import { saleDayLabel } from './tickets.js'
 import { weatherOutfitHtml } from './weather-outfit.js'
-import { tempChartSvg, weatherGlyph } from './weather-chart.js'
+import { weatherChartHtml, weatherGlyph } from './weather-chart.js'
 
 function esc(value) {
   return String(value == null ? '' : value)
@@ -25,7 +25,7 @@ function weatherDecimal(value) {
   return String(Math.round(value * 10) / 10).replace('.', ',')
 }
 
-export function weatherDayHtml(day) {
+function weatherDayHtml(day) {
   const advice = weatherAdvice(day)
   const code = weatherCodeText(day.code)
   const facts = []
@@ -40,7 +40,6 @@ export function weatherDayHtml(day) {
   }
   if (day.uv != null) facts.push(`UV ${weatherDecimal(day.uv)}`)
   const glyph = weatherGlyph(day.code)
-  const chart = tempChartSvg(day)
   const slots = (day.slots || [])
     .map((slot) => `<span class="weather-slot"><b>${weatherTemp(slot.temp)}</b>${esc(slot.key)}</span>`)
     .join('')
@@ -68,11 +67,7 @@ export function weatherDayHtml(day) {
       <span class="weather-head-date">${glyph}<b>${esc(saleDayLabel(day.date, 'short'))}</b></span>
       <span class="hint">${[weatherText, tempText].filter(Boolean).join(' · ')}</span>
     </div>
-    ${
-      chart
-        ? `${chart}<p class="weather-legend">lijn: temperatuur · balken: neerslagkans · <span>de uren van de weerdienst</span></p>`
-        : ''
-    }
+    ${weatherChartHtml(day)}
     <div class="weather-slots">${slots}</div>
     ${facts.length ? `<p class="weather-facts">${esc(facts.join(' · '))}</p>` : ''}
     ${lines.map((line) => `<p class="weather-line">${line}</p>`).join('')}

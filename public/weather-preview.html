@@ -41,7 +41,6 @@
           wind: 14,
           gusts: 26,
           uv: 6.4,
-          sun: 11.2,
           rain: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
         },
         {
@@ -54,7 +53,6 @@
           wind: 22,
           gusts: 41,
           uv: 3.1,
-          sun: 4,
           rain: [20, 20, 25, 25, 30, 35, 30, 25, 25, 30, 35, 40, 45, 50, 65, 72, 78, 70, 58, 45, 38, 34, 28, 22],
         },
         {
@@ -67,7 +65,6 @@
           wind: 26,
           gusts: 48,
           uv: 2.4,
-          sun: 3.6,
           rain: [20, 20, 20, 25, 30, 30, 35, 35, 35, 30, 25, 20, 15, 15, 10, 10, 10, 10, 15, 20, 20, 20, 20, 20],
         },
       ]
@@ -86,15 +83,12 @@
           wind_speed_10m_max: [],
           wind_gusts_10m_max: [],
           uv_index_max: [],
-          sunshine_duration: [],
         }
+        // Alleen wat de kaart leest: de temperatuur en de neerslagkans per uur.
         const hourly = {
           time: [],
           temperature_2m: [],
           precipitation_probability: [],
-          cloud_cover: [],
-          wind_speed_10m: [],
-          uv_index: [],
         }
         LOWLANDS_DAYS.forEach((date, index) => {
           const day = MOCK[index]
@@ -108,15 +102,11 @@
           daily.wind_speed_10m_max.push(day.wind)
           daily.wind_gusts_10m_max.push(day.gusts)
           daily.uv_index_max.push(day.uv)
-          daily.sunshine_duration.push(day.sun * 3600)
           for (let hour = 0; hour < 24; hour += 1) {
             const curve = Math.max(0, Math.sin(((hour - 6) / 16) * Math.PI))
             hourly.time.push(`${date}T${String(hour).padStart(2, '0')}:00`)
             hourly.temperature_2m.push(round1(day.min + (day.max - day.min) * curve))
             hourly.precipitation_probability.push(day.rain[hour])
-            hourly.cloud_cover.push(index === 0 ? Math.round(day.cloud + (curve - 0.5) * 30) : day.cloud)
-            hourly.wind_speed_10m.push(round1(day.wind * (0.6 + curve * 0.5)))
-            hourly.uv_index.push(round1(Math.max(0, day.uv * Math.sin(((hour - 6) / 15) * Math.PI))))
           }
         })
         return { daily, hourly }
