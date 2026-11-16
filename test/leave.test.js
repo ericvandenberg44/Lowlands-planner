@@ -5,6 +5,7 @@ import {
   originFor,
   leavePlan,
   noAdviceNote,
+  routeMeters,
   routeMetersBetween,
   travelMinutes,
   WALK_METERS_PER_MINUTE,
@@ -34,6 +35,33 @@ test('de afstand tussen twee podia: eigen meting gaat voor de kaart', () => {
 
   const own = [...routes, { id: 'alpha|bravo', from: 'alpha', to: 'bravo', meters: 500, minutes: 10, source: 'zelf' }]
   assert.equal(routeMetersBetween(own, 'alpha', 'bravo'), 500, 'je eigen meting telt boven de kaart')
+})
+
+test('vanaf de tent telt de app de twee gemeten stukken op', () => {
+  const toGate = { id: 'ingang|tent', from: 'tent', to: 'ingang', meters: 300, minutes: 6, source: 'klok' }
+  const toStage = { id: 'alpha|ingang', from: 'ingang', to: 'alpha', meters: 500, minutes: 10, source: 'klok' }
+
+  assert.equal(routeMeters([toGate, toStage], 'tent', 'alpha'), 800, 'tent → ingang → alpha is de som')
+  assert.equal(routeMetersBetween([toGate, toStage], 'tent', 'alpha'), null, 'er is geen directe rij')
+
+  // Eén stuk ontbreekt: dan is er geen afstand vanaf de tent, geen gok.
+  assert.equal(routeMeters([toGate], 'tent', 'alpha'), null)
+  assert.equal(routeMeters([toStage], 'tent', 'alpha'), null)
+
+  // Een direct gemeten tent → podium gaat voor de som.
+  const direct = { id: 'alpha|tent', from: 'tent', to: 'alpha', meters: 700, minutes: 14, source: 'klok' }
+  assert.equal(routeMeters([toGate, toStage, direct], 'tent', 'alpha'), 700)
+
+  // Het advies rekent met de som, en zegt welke meting er mist als die er niet is.
+  assert.deepEqual(departureAdvice({ fromStage: 'tent', toStage: 'alpha', routes: [toGate, toStage] }), {
+    kind: 'walk',
+    from: 'tent',
+    travel: 16,
+  })
+  assert.equal(
+    noAdviceNote(departureAdvice({ fromStage: 'tent', toStage: 'alpha', routes: [] }), 'alpha'),
+    'meet eerst de tent → ingang en de ingang → alpha',
+  )
 })
 
 test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname', () => {

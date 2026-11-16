@@ -26,6 +26,8 @@ import {
 } from './news-feed.js'
 // Plekken op de kaart: dezelfde soorten, grenzen en schaal als de app gebruikt.
 import { MAP_HEIGHT, MAP_WIDTH, METERS_PER_PIXEL, insideMap, spotKind } from '../public/spots.js'
+// Plekken zonder podium (camping, tent, ingang), met dezelfde ids als de app.
+import { EXTRA_PLACE_IDS } from '../public/places.js'
 // Waar de podia in kaartpixels staan, zodat een getikte plek dezelfde schaal gebruikt.
 import { STAGE_PIXELS } from './map-places.js'
 // De editie waar de kaartverkoop over gaat: dezelfde constante als de app.
@@ -60,9 +62,9 @@ const DEFAULT_EDITION = '2026'
 // Huiscode: houdt vreemde bezoekers buiten. Eenmalig per account nodig.
 const JOIN_CODE = 'biddinghuizen2027'
 
-// De camping is geen podium maar wel een plek waar je kunt staan; afstanden
-// vanaf de camping horen dus in dezelfde routes-tabel.
-const CAMPING = 'camping'
+// De vaste plekken (camping, tent, ingang) zijn geen podium maar wel plekken
+// waar je kunt staan; hun afstanden horen in dezelfde routes-tabel.
+// Zie public/places.js: de app gebruikt dezelfde ids en namen.
 
 // Kandidaten uit het weekrapport: nadrukkelijk GERUCHT, zonder dag of tijd.
 const SEED_ACTS = [
@@ -606,11 +608,10 @@ async function setHere(env, user, data) {
   if (!me) return json({ error: 'Join required' }, 403)
 
   const raw = String(data.here == null ? '' : data.here).trim()
-  if (raw) {
-    if (raw !== CAMPING) {
-      const stage = await env.DB.prepare('SELECT id FROM stages WHERE id = ?').bind(raw).first()
-      if (!stage) return json({ error: 'Onbekende plek' }, 404)
-    }
+  // Een podium of een van de vaste plekken; verder niets.
+  if (raw && !EXTRA_PLACE_IDS.includes(raw)) {
+    const stage = await env.DB.prepare('SELECT id FROM stages WHERE id = ?').bind(raw).first()
+    if (!stage) return json({ error: 'Onbekende plek' }, 404)
   }
   await env.DB.prepare('UPDATE users SET here = ? WHERE id = ?').bind(raw || null, user.sub).run()
   return json({ ok: true, here: raw || null })
@@ -742,15 +743,16 @@ async function setRoute(env, user, data) {
   // tellen net als zelf ingevulde afstanden, maar blijven herkenbaar.
   const source = data.source === 'klok' ? 'klok' : 'zelf'
 
-  // De camping doet mee als plek: van daar naar een podium is ook een afstand
-  // die je zelf kunt meten, en het vertrekadvies heeft hem nodig.
-  const places = [from, to].filter((place) => place !== CAMPING)
-  const known = places.length
-    ? await env.DB.prepare(`SELECT id FROM stages WHERE id IN (${places.map(() => '?').join(', ')})`)
-        .bind(...places)
+  // De vaste plekken (camping, tent, ingang) doen mee als plek: van de tent naar
+  // de ingang is ook een afstand die je zelf meet, en het vertrekadvies telt die
+  // stukken op. Alleen wat geen podium en geen vaste plek is, is fout.
+  const stages = [from, to].filter((place) => !EXTRA_PLACE_IDS.includes(place))
+  const known = stages.length
+    ? await env.DB.prepare(`SELECT id FROM stages WHERE id IN (${stages.map(() => '?').join(', ')})`)
+        .bind(...stages)
         .all()
     : { results: [] }
-  if ((known.results || []).length !== places.length) return json({ error: 'Onbekend podium' }, 404)
+  if ((known.results || []).length !== stages.length) return json({ error: 'Onbekend podium' }, 404)
 
   const [a, b] = [from, to].sort()
   const id = `${a}|${b}`

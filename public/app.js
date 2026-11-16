@@ -17,6 +17,7 @@ import {
 import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
+import { EXTRA_PLACES, TENT } from './places.js'
 import { parseGpx } from './gpx.js'
 import { icsFilename, saleIcs } from './ics.js'
 import {
@@ -1098,12 +1099,18 @@ async function saveTent(fix) {
 function hereCard() {
   const here = (state.data.me && state.data.me.here) || ''
   const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
-  const campingKnown = (state.data.routes || []).some((r) => String(r.id || '').includes('camping'))
+  const routes = state.data.routes || []
+  const campingKnown = routes.some((r) => String(r.id || '').includes('camping'))
+  const tentKnown = routes.some((r) => String(r.id || '').includes(TENT))
   let hint
   if (here === 'camping') {
     hint = campingKnown
       ? 'Je staat op de camping. Het advies rekent met de afstand vanaf de camping naar het podium.'
       : 'Je staat op de camping, maar de afstand camping → podium is nog niet bekend. Vul hem één keer in op de plattegrond, onder <b>Camping → podium</b>; daarna rekent het advies ermee.'
+  } else if (here === TENT) {
+    hint = tentKnown
+      ? 'Je staat bij de tent. Het advies telt de metingen <b>tent → ingang</b> en <b>ingang → podium</b> bij elkaar.'
+      : 'Je staat bij de tent, maar die twee stukken zijn nog niet gemeten. Start de loopklok bij de tent en stop bij de ingang; meet daarna vanaf de ingang naar het podium.'
   } else if (here) {
     hint = `Je staat bij ${esc(placeName(here))}. Het advies rekent vanaf daar, ook als je nog niets hebt gezien.`
   } else {
@@ -1115,7 +1122,9 @@ function hereCard() {
       <select class="field" id="here-choice">
         <option value="">Nog niet gekozen</option>
         ${stages.map((s) => `<option value="${esc(s.id)}"${here === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}
-        <option value="camping"${here === 'camping' ? ' selected' : ''}>Camping</option>
+        ${EXTRA_PLACES.map(
+          (place) => `<option value="${esc(place.id)}"${here === place.id ? ' selected' : ''}>${esc(place.label)}</option>`,
+        ).join('')}
       </select>
       <button class="btn" data-act="here-save">Bewaren</button>
       ${here === 'camping' && !campingKnown ? '<button class="btn ghost" data-act="tab" data-tab="plattegrond">Afstanden invullen</button>' : ''}
@@ -2996,9 +3005,11 @@ function stageName(id) {
   return stage ? stage.name : id || ''
 }
 
-// De camping is geen podium maar wel een plek waar je kunt staan.
+// De camping, de tent en de ingang zijn geen podium maar wel plekken waar je
+// kunt staan; ze komen uit dezelfde lijst als de Worker gebruikt.
 function placeName(id) {
-  return id === 'camping' ? 'de camping' : stageName(id)
+  const extra = EXTRA_PLACES.find((place) => place.id === id)
+  return extra ? extra.label : stageName(id)
 }
 
 function ratingOf(userId, actId) {
@@ -3303,9 +3314,15 @@ function walkClockTick() {
 
 function walkClockView() {
   const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  // De podia én de vaste plekken: van de tent naar de ingang is ook een meting.
   const options = (selected) =>
-    stages
-      .map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`)
+    [...stages, ...EXTRA_PLACES]
+      .map(
+        (place) =>
+          `<option value="${esc(place.id)}"${place.id === selected ? ' selected' : ''}>${esc(
+            place.name || place.label,
+          )}</option>`,
+      )
       .join('')
   const walk = state.walk
 
@@ -3331,7 +3348,7 @@ function walkClockView() {
   if (walk.stoppedAt == null) {
     return `
       <div class="walk-clock running">
-        <div class="walk-clock-line"><b>${esc(stageName(walk.from))}</b> · onderweg <span class="walk-elapsed" id="walk-elapsed">${clockText(seconds)}</span></div>
+        <div class="walk-clock-line"><b>${esc(placeName(walk.from))}</b> · onderweg <span class="walk-elapsed" id="walk-elapsed">${clockText(seconds)}</span></div>
         ${walkFixLine('from', walk.from)}
         <select class="field" id="walk-to"><option value="">Waar kom je aan…</option>${options(null)}</select>
         <div class="filter-row" style="gap:8px;flex-wrap:wrap">
@@ -3347,7 +3364,7 @@ function walkClockView() {
   const crowFlies = fromPoint && toPoint ? straightLineMeters(fromPoint, toPoint) : null
   return `
     <div class="walk-clock done">
-      <div class="walk-clock-line"><b>${esc(stageName(walk.from))} → ${esc(stageName(walk.to))}</b> · ${clockText(seconds)}</div>
+      <div class="walk-clock-line"><b>${esc(placeName(walk.from))} → ${esc(placeName(walk.to))}</b> · ${clockText(seconds)}</div>
       <p class="hint" style="margin:6px 0 0">${
         minutes == null
           ? 'Dat is te kort om als looptijd te bewaren. Meet opnieuw met de klok.'
@@ -3734,7 +3751,7 @@ document.addEventListener('click', async (event) => {
     state.walk = null
     persistWalk()
     await fetchState(true)
-    toast(`Looptijd bewaard · ${stageName(walk.from)} ↔ ${stageName(walk.to)} ${minutes} min`)
+    toast(`Looptijd bewaard · ${placeName(walk.from)} ↔ ${placeName(walk.to)} ${minutes} min`)
     return
   }
 

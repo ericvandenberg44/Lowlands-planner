@@ -89,7 +89,9 @@ De afstanden tussen de podia komen uit de kaart van 2026, maar op het terrein zi
 
 ### Loopklok
 
-Onder **Plattegrond → Loopklok** kies je het podium waar je weggaat en tik je **Start lopen**. Bij aankomst kies je het podium waar je aankomt en tik je **Aankomst — stop**. De teller loopt per seconde door, ook als je het scherm vergrendelt of de app opnieuw opent: de lopende meting staat in `localStorage` (`ll27:walk`). Daarna zie je de gemeten tijd (**0:42**, **12:05** of **1:03:20**) en het aantal minuten; met **Bewaar 12 min** gaat hij als overstap de app in. Korter dan **15 seconden** is geen meting maar een misklik, en wordt niet bewaard. De gemeten tijd is de looptijd; de afstand die erbij hoort rekent de app met 3 km/u terug (50 m/min), zodat de rest van de app hetzelfde blijft doen. Zonder bereik gaat de meting de wachtrij in (`routeOp`) en telt hij lokaal meteen mee.
+Onder **Plattegrond → Loopklok** kies je waar je weggaat — een podium, de camping, **de tent** of **de ingang van het terrein** — en tik je **Start lopen**. Bij aankomst kies je waar je aankomt en tik je **Aankomst — stop**. De teller loopt per seconde door, ook als je het scherm vergrendelt of de app opnieuw opent: de lopende meting staat in `localStorage` (`ll27:walk`). Daarna zie je de gemeten tijd (**0:42**, **12:05** of **1:03:20**) en het aantal minuten; met **Bewaar 12 min** gaat hij als overstap de app in. Korter dan **15 seconden** is geen meting maar een misklik, en wordt niet bewaard. De gemeten tijd is de looptijd; de afstand die erbij hoort rekent de app met 3 km/u terug (50 m/min), zodat de rest van de app hetzelfde blijft doen. Zonder bereik gaat de meting de wachtrij in (`routeOp`) en telt hij lokaal meteen mee.
+
+**De tent als plek in de berekening.** Leg bij aankomst op de camping de tent vast (gps), start bij vertrek de loopklok **bij de tent**, stop bij **de ingang van het terrein**, en start daarna op het terrein een nieuwe meting vanaf de ingang naar het podium. Die twee stukken staan als eigen metingen in de routes (`ingang|tent`, `ingang|<podium>`, bron `klok`), en het vertrekadvies telt ze op: tent → ingang → podium. Ontbreekt een van de twee, dan is er geen afstand vanaf de tent en zegt de app welke meting nog mist — ze vult niets aan met de campingafstand of een gok. De vaste plekken (camping, tent, ingang) staan in `public/places.js`, zodat app en worker dezelfde ids en namen gebruiken.
 
 ### Check-ins met de telefoon-gps
 
@@ -112,7 +114,7 @@ Strava heeft geen gratis API voor dit gebruik, dus de route loopt via het bestan
 
 ### Waar sta je
 
-Het vertrekadvies moet weten waar je vandaan komt, ook bij het eerste optreden van de dag. Op het dashboard staat daarom **Waar sta je**: kies een podium of **Camping** en tik **Bewaren**. Die keuze hoort bij jouw account (`users.here`), dus Guusje houdt de hare — jullie staan niet altijd samen. Het advies rekent vanaf dat punt; kies je **Camping**, dan gebruikt de app de afstand camping ↔ podium als die bekend is, en zegt hij het eerlijk als die nog ontbreekt — met een knop **Afstanden invullen** die je naar de plattegrond brengt.
+Het vertrekadvies moet weten waar je vandaan komt, ook bij het eerste optreden van de dag. Op het dashboard staat daarom **Waar sta je**: kies een podium, **de camping**, **de tent** of **de ingang** en tik **Bewaren**. Die keuze hoort bij jouw account (`users.here`), dus Guusje houdt de hare — jullie staan niet altijd samen. Het advies rekent vanaf dat punt; kies je **Camping**, dan gebruikt de app de afstand camping ↔ podium als die bekend is, en zegt hij het eerlijk als die nog ontbreekt — met een knop **Afstanden invullen** die je naar de plattegrond brengt.
 
 Die afstanden vul je niet tien keer via het algemene formulier in: onder **Plattegrond → Camping → podium** staan alle podia onder elkaar met hun afstand in meter, en met **Alle ingevulde afstanden bewaren** gaan ze in één keer de deur uit. Wat je leeg laat blijft zoals het is, en per podium staat er wat er al bekend is (**5 min · zelf gemeten**). Met **Nog niet gekozen** haal je de keuze weer weg.
 
@@ -241,7 +243,7 @@ Dat draait **163 tests** uit negentien bestanden:
 - `map-geometry.test.js` — de posities die uit de kaartafstanden volgen, en het terugrekenen van elke overstap uit die posities.
 - `calibration.test.js` — het herijken van schaal en podiumposities met eigen metingen, met uitschieters eruit.
 - `queue.test.js` — de offline-wachtrij: samenvoegen, de laatste invoer wint, wanneer opnieuw proberen zinloos is, de telling, en de regels voor wandeling, verwijderen, "waar sta je" en de tent.
-- `leave.test.js` — het vertrekadvies: wanneer weg, vanaf welk punt, en eerlijk "onbekend" als de afstand mist.
+- `leave.test.js` — het vertrekadvies: wanneer weg, vanaf welk punt, en eerlijk "onbekend" als de afstand mist; vanaf de tent telt de app de gemeten stukken tent → ingang en ingang → podium op, en zonder één van de twee is er geen afstand.
 - `walkclock.test.js` — het rekenwerk van de loopklok: verstreken seconden, de kloktekst, de 15-secondengrens en de festivaldag in Europe/Amsterdam.
 - `geofix.test.js` — de gps-kant: kwaliteit en nauwkeurigheid, het wegen en verfijnen van herhaalde metingen, het weigeren van een uitschieter, en de 5-metergrens van de tent.
 - `gpx.test.js` — het lezen van een GPX: afstand over de punten, een gat van meer dan een kilometer overslaan, en de tijd tussen het eerste en laatste punt.

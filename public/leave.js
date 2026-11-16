@@ -3,6 +3,8 @@
 //
 // Puur en zonder DOM, zodat de rekensom los te testen is (test/leave.test.js).
 
+import { GATE, TENT } from './places.js'
+
 export const WALK_METERS_PER_MINUTE = 50
 
 export function travelMinutes(meters) {
@@ -27,15 +29,28 @@ export function routeMetersBetween(routes, from, to) {
   return row.meters == null ? Math.round(Number(row.minutes) * WALK_METERS_PER_MINUTE) : Number(row.meters)
 }
 
+// De afstand tussen twee plekken, met de tent als bijzonder geval: van de tent
+// loop je eerst naar de ingang en daarna het terrein op. Zijn beide stukken
+// gemeten, dan is de som twee echte metingen achter elkaar — geen schatting.
+// Zonder die twee metingen is er geen afstand vanaf de tent.
+export function routeMeters(routes, from, to) {
+  const direct = routeMetersBetween(routes, from, to)
+  if (direct != null || from !== TENT || !to) return direct
+  const toGate = routeMetersBetween(routes, TENT, GATE)
+  const fromGate = routeMetersBetween(routes, GATE, to)
+  return toGate != null && fromGate != null ? toGate + fromGate : null
+}
+
 // Wat is er eerlijk te zeggen over de tocht naar het volgende optreden? We kennen
-// alleen afstanden tussen podia. Sta je nog nergens (eerste optreden van de dag),
-// of is de afstand vanaf jouw podium niet gemeten, dan is er geen looptijd — en
-// dus ook geen vertrektijd. Een kwartier gokken zou een aanname als advies
-// verkopen; dan liever geen advies.
+// alleen afstanden tussen plekken die je zelf hebt gemeten (of die van de kaart
+// tussen podia). Sta je nog nergens (eerste optreden van de dag), of is de
+// afstand vanaf jouw plek niet gemeten, dan is er geen looptijd — en dus ook
+// geen vertrektijd. Een kwartier gokken zou een aanname als advies verkopen; dan
+// liever geen advies.
 export function departureAdvice({ fromStage, toStage, routes }) {
   if (!toStage) return null
   if (!fromStage) return { kind: 'unknown-start', from: null, travel: null }
-  const meters = routeMetersBetween(routes, fromStage, toStage)
+  const meters = routeMeters(routes, fromStage, toStage)
   if (meters == null) return { kind: 'unknown-route', from: fromStage, travel: null }
   return { kind: meters === 0 ? 'same-stage' : 'walk', from: fromStage, travel: travelMinutes(meters) }
 }
@@ -53,6 +68,9 @@ export function originFor({ actStage, here }) {
 export function noAdviceNote(advice, stageLabel) {
   if (!advice || advice.travel != null) return null
   if (advice.kind === 'unknown-start') return 'stel in waar je staat, dan weet de app waar je vandaan komt'
+  // Vanaf de tent telt de app twee stukken op; ontbreekt er één, dan staat hier
+  // welke meting nog mist in plaats van een gegokte tijd.
+  if (advice.from === TENT) return `meet eerst de tent → ingang en de ingang → ${stageLabel}`
   return `afstand vanaf ${stageLabel} nog niet bekend`
 }
 

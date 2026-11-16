@@ -727,6 +727,15 @@ test('waar je staat is per account, en de camping telt als plek', async () => {
   assert.equal(camping.status, 200)
   assert.equal((await state('u1')).me.here, 'camping', 'de camping is ook een plek')
 
+  // De tent en de ingang zijn net zulke plekken: je kunt er staan en er een
+  // afstand vanaf meten.
+  const tent = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'tent' } })
+  assert.equal(tent.status, 200)
+  assert.equal((await state('u1')).me.here, 'tent', 'de tent is ook een plek')
+  const gate = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'ingang' } })
+  assert.equal(gate.status, 200)
+  await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'camping' } })
+
   const bad = await call('/api/here', { user: 'u1', method: 'POST', body: { here: 'mars' } })
   assert.equal(bad.status, 404, 'een verzonnen plek bestaat niet')
   assert.equal((await state('u1')).me.here, 'camping', 'de oude keuze blijft staan')
@@ -739,6 +748,40 @@ test('waar je staat is per account, en de camping telt als plek', async () => {
   const camp = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'camping', to: 'alpha', meters: 850 } })
   assert.equal(camp.status, 200)
   assert.equal(camp.data.minutes, 17)
+
+  // En de twee stukken vanaf de tent tellen net zo mee: tent → ingang meet je
+  // met de loopklok, ingang → podium daarna.
+  const legToGate = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'tent', to: 'ingang', minutes: 6, source: 'klok' },
+  })
+  assert.equal(legToGate.status, 200)
+  assert.equal(legToGate.data.id, 'ingang|tent', 'dezelfde rij, ongeacht de volgorde')
+  assert.equal(legToGate.data.meters, 300, 'zes minuten bij 3 km/u')
+  const legToStage = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'ingang', to: 'bravo', minutes: 9, source: 'klok' },
+  })
+  assert.equal(legToStage.status, 200)
+  const rows = (await state('u1')).routes.filter((row) => /tent|ingang/.test(row.id))
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.meters, row.source]).sort(),
+    [
+      ['bravo|ingang', 450, 'klok'],
+      ['ingang|tent', 300, 'klok'],
+    ],
+    'beide stukken staan als eigen meting in de routes',
+  )
+
+  // Een verzonnen plek blijft fout, ook bij een afstand.
+  const unknown = await call('/api/route', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'tent', to: 'mars', meters: 400 },
+  })
+  assert.equal(unknown.status, 404)
   const row = (await state('u1')).routes.find((r) => r.id === 'alpha|camping')
   assert.ok(row, 'de afstand camping → alpha staat bij de overstappen')
   assert.equal(row.meters, 850)
