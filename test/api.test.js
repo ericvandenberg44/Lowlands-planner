@@ -440,6 +440,30 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(clockRow.meters, 650, 'de app bewaart de afstand die bij 3 km/u bij die tijd hoort')
   assert.equal(clockRow.source, 'klok', 'een klokmeting blijft herkenbaar als eigen meting')
 
+  const walk = await call('/api/walks', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'alpha', to: 'india', seconds: 760, meters: 610, startedAt: '2026-08-21T21:12:05.000Z' },
+  })
+  assert.equal(walk.status, 200)
+  assert.equal(walk.data.minutes, 13, '12 min 40 s wordt 13 minuten in de overstap')
+  const mine = await state('u1')
+  assert.equal(mine.walks.length, 1, 'de wandeling staat in je eigen staat')
+  assert.equal(mine.walks[0].meters, 610, 'de afstand uit de gps blijft bewaard voor het totaal')
+  assert.equal(mine.walks[0].seconds, 760)
+  const gpxRoute = mine.routes.find((r) => r.id === 'alpha|india')
+  assert.equal(gpxRoute.minutes, 13)
+  assert.equal(gpxRoute.meters, 650, 'de overstap rekent met de gemeten tijd bij 3 km/u')
+  assert.equal(gpxRoute.source, 'gpx')
+  const partnerState = await state('u2')
+  assert.equal((partnerState.walks || []).length, 0, 'de ander ziet jouw wandelingen niet')
+  const tooShort = await call('/api/walks', {
+    user: 'u1',
+    method: 'POST',
+    body: { from: 'alpha', to: 'india', seconds: 5, meters: 610, startedAt: '2026-08-21T21:12:05.000Z' },
+  })
+  assert.equal(tooShort.status, 400, 'een misklik is geen wandeling')
+
   const check = await call('/api/routes/check', { user: 'u1' })
   assert.equal(check.status, 200)
   const compared = check.data.rows.find((r) => r.id === 'bravo|echo')

@@ -120,6 +120,9 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS notes (user_id TEXT, act_id TEXT, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
       `CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, from_stage TEXT, to_stage TEXT, minutes INTEGER, meters INTEGER, updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS tips (id INTEGER PRIMARY KEY AUTOINCREMENT, from_user TEXT, to_user TEXT, act_id TEXT, message TEXT, created_at TEXT, read_at TEXT)`,
+      // Gelopen wandelingen uit een gps-bestand: tijd en afstand, niet het spoor.
+      `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_walks_user ON walks (user_id, started_at)`,
       `CREATE INDEX IF NOT EXISTS idx_tips_act ON tips (act_id)`,
     ]
     for (const sql of ddl) await env.DB.prepare(sql).run()
@@ -299,6 +302,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
+    if (path === '/api/walks' && request.method === 'POST') return await addWalk(env, user, await body(request))
     if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
     if (path === '/api/routes/calibrate' && request.method === 'POST') return await calibrateRoutes(env, user)
     if (path === '/api/routes/position' && request.method === 'POST') return await calibratePosition(env, user, await body(request))
@@ -350,6 +354,10 @@ async function getState(env, user) {
   const notes = await env.DB.prepare('SELECT * FROM notes').all()
   const routes = await env.DB.prepare('SELECT * FROM routes').all()
   const tips = await env.DB.prepare('SELECT * FROM tips ORDER BY id DESC LIMIT 200').all()
+  // Wandelingen zijn van degene die ze importeerde; de ander ziet ze niet.
+  const walks = await env.DB.prepare('SELECT * FROM walks WHERE user_id = ? ORDER BY started_at DESC LIMIT 60')
+    .bind(user.sub)
+    .all()
 
   const options = []
   for (const edition of Object.values(EDITIONS)) {
@@ -388,6 +396,7 @@ async function getState(env, user) {
       choices: choices.results || [],
       notes: notes.results || [],
       routes: routes.results || [],
+      walks: walks.results || [],
       tips: tips.results || [],
       changes: (changes.results || []).map((c) => ({ ...c, isNew: Number(c.id) > lastSeen })),
       news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
@@ -537,6 +546,52 @@ async function setRoute(env, user, data) {
     .bind(id, a, b, minutes, meters, now(), source)
     .run()
   return json({ ok: true, id, minutes, meters })
+}
+
+// Een gelopen wandeling uit een gps-bestand (Strava of een andere app). De app
+// leest thuis tijd en afstand uit de GPX; hier komt alleen de samenvatting
+// binnen. De tijd gaat als eigen meting de overstap in, net als de loopklok, en
+// de afstand blijft staan voor het gelopen-totaal van die persoon.
+async function addWalk(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const from = String(data.from || '')
+  const to = String(data.to || '')
+  if (!from || !to || from === to) return json({ error: 'Kies twee verschillende podia' }, 400)
+
+  const seconds = Math.round(Number(data.seconds))
+  const meters = Math.round(Number(data.meters))
+  const startedAt = String(data.startedAt || '')
+  if (!Number.isFinite(seconds) || seconds < 15 || seconds > 6 * 3600) {
+    return json({ error: 'Looptijd moet tussen 15 seconden en 6 uur zijn' }, 400)
+  }
+  if (!Number.isFinite(meters) || meters < 10 || meters > 12000) {
+    return json({ error: 'Afstand moet tussen 10 meter en 12 kilometer zijn' }, 400)
+  }
+  if (Number.isNaN(Date.parse(startedAt))) return json({ error: 'Onbekende starttijd' }, 400)
+
+  const known = await env.DB.prepare('SELECT id FROM stages WHERE id IN (?, ?)').bind(from, to).all()
+  if ((known.results || []).length !== 2) return json({ error: 'Onbekend podium' }, 404)
+
+  const minutes = Math.max(1, Math.round(seconds / 60))
+  await env.DB.prepare(
+    'INSERT INTO walks (user_id, from_stage, to_stage, meters, seconds, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+    .bind(user.sub, from, to, meters, seconds, startedAt, now())
+    .run()
+
+  // De overstap zelf rekent met de gemeten tijd; de afstand die daarbij hoort
+  // is die van 3 km/u, zodat het vertrekadvies dezelfde minuten geeft.
+  const [a, b] = [from, to].sort()
+  await env.DB.prepare(
+    `INSERT INTO routes (id, from_stage, to_stage, minutes, meters, updated_at, source) VALUES (?, ?, ?, ?, ?, ?, 'gpx')
+     ON CONFLICT (id) DO UPDATE SET minutes = excluded.minutes, meters = excluded.meters, source = 'gpx', updated_at = excluded.updated_at`,
+  )
+    .bind(`${a}|${b}`, a, b, minutes, minutes * 50, now())
+    .run()
+
+  return json({ ok: true, minutes, meters, seconds, from, to })
 }
 
 // Vergelijkt de afstanden die jullie zelf hebben ingevuld met de berekende

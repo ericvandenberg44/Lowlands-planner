@@ -2162,3 +2162,6 @@ textarea.notitie {
 .walk-clock-line .walk-elapsed { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text); }
 .walk-clock.running .walk-clock-line { color: var(--pink); }
 .walk-clock .field { width: 100%; margin-bottom: 8px; }
+
+/* Strava-import: het bestandsveld hoort bij de rest van de kaart. */
+.walk-import input[type="file"] { width: 100%; margin-bottom: 8px; }

@@ -4,6 +4,7 @@ import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
 import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
+import { parseGpx } from './gpx.js'
 import { clockText, measuredMinutes, startWalk, stopWalk, validWalk, walkSeconds, WALK_CLOCK_KEY } from './walkclock.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
@@ -129,6 +130,7 @@ const state = {
   positionResult: null,
   queue: [],
   walk: null,
+  gpx: null,
   flushing: false,
   prev: null,
   schemaFilter: 'alles',
@@ -1578,7 +1580,7 @@ function walkCard(w) {
   const label =
     w.minutes == null
       ? `afstand ${stageName(w.prev.stage_id)} → ${stageName(w.next.stage_id)} is nog niet ingesteld`
-      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : w.source === 'klok' ? 'met de klok gemeten' : 'zelf gemeten'})` : ''}`
+      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : w.source === 'klok' ? 'met de klok gemeten' : w.source === 'gpx' ? 'uit je gps' : 'zelf gemeten'})` : ''}`
   return `<div class="clash walk">
     <b>${esc(w.prev.name)} → ${esc(w.next.name)}</b>
     <span>${esc(DAYS[w.next.day - 1].label)} · ${fmt(w.prev.end_min)} → ${fmt(w.next.start_min)} · ${label}</span>
@@ -1612,6 +1614,7 @@ function plattegrondView() {
     <div class="card">
       <p class="hint" style="margin-top:0">Op het terrein meet je de overstap zelf: tik bij het podium waar je weggaat op <b>Start lopen</b>, en bij aankomst op <b>Aankomst</b>. Die tijd komt als eigen meting in de berekening — het vertrekadvies en de waarschuwingen bij te krappe overstappen gebruiken hem daarna in plaats van de kaart.</p>
       ${walkClockView()}
+      ${gpxImportView()}
     </div>
 
     <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
@@ -2303,6 +2306,73 @@ function myNote(actId) {
   return noteOf(state.data.me.id, actId)
 }
 
+function kmText(meters) {
+  return `${(Number(meters || 0) / 1000).toFixed(1).replace('.', ',')} km`
+}
+
+function walkWhen(iso) {
+  const date = new Date(String(iso || ''))
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+// Wandelingen uit Strava (of een andere gps-app), per persoon. De GPX wordt in
+// de browser uitgelezen: alleen tijd en afstand gaan naar de gedeelde database,
+// het spoor blijft op het toestel.
+function gpxImportView() {
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  const options = (selected) =>
+    stages
+      .map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`)
+      .join('')
+  const walks = state.data.walks || []
+  const today = new Date().toISOString().slice(0, 10)
+  const todayMeters = walks
+    .filter((w) => String(w.started_at || '').slice(0, 10) === today)
+    .reduce((sum, w) => sum + Number(w.meters || 0), 0)
+  const totalMeters = walks.reduce((sum, w) => sum + Number(w.meters || 0), 0)
+  const gpx = state.gpx
+
+  const preview = !gpx
+    ? ''
+    : gpx.error
+      ? `<p class="hint">${esc(gpx.error)}</p>`
+      : `<div class="walk-clock done">
+          <div class="walk-clock-line"><b>${esc(gpx.name)}</b> · ${clockText(gpx.seconds)} · ${kmText(gpx.meters)}</div>
+          <div class="filter-row" style="gap:8px;flex-wrap:wrap">
+            <select class="field" id="gpx-from"><option value="">Vanaf welk podium…</option>${options(null)}</select>
+            <select class="field" id="gpx-to"><option value="">Naar welk podium…</option>${options(null)}</select>
+            <button class="btn" data-act="walk-gpx-save">Bewaar wandeling</button>
+            <button class="btn ghost" data-act="walk-gpx-cancel">Weggooien</button>
+          </div>
+        </div>`
+
+  const history = walks.length
+    ? `<ul class="list-plain route-list">${walks
+        .slice(0, 5)
+        .map(
+          (w) =>
+            `<li><span>${esc(stageName(w.from_stage))} → ${esc(stageName(w.to_stage))} · ${esc(walkWhen(w.started_at))}</span><b>${Math.max(1, Math.round(Number(w.seconds) / 60))} min · ${kmText(w.meters)}</b></li>`,
+        )
+        .join('')}</ul>`
+    : ''
+
+  return `
+    <div class="walk-import">
+      <p class="label" style="margin-top:14px">Strava-wandeling</p>
+      <p class="hint" style="margin-top:0">Exporteer in Strava een wandeling als GPX (op strava.com: de drie puntjes bij de activiteit → Export GPX) en kies het bestand hier. De app leest de tijd en de afstand eruit; het spoor zelf blijft op je toestel. Alleen jouw wandelingen staan hier — Guusje ziet de hare.</p>
+      <input class="field" type="file" id="walk-gpx" accept=".gpx,application/gpx+xml,text/xml" />
+      ${preview}
+      ${
+        walks.length
+          ? `<p class="hint">Gelopen: vandaag <b>${kmText(todayMeters)}</b> · totaal <b>${kmText(totalMeters)}</b> in ${walks.length} ${
+              walks.length === 1 ? 'wandeling' : 'wandelingen'
+            }.</p>${history}`
+          : ''
+      }
+    </div>`
+}
+
 function partnerNote(actId) {
   const id = partnerId()
   return id ? noteOf(id, actId) : ''
@@ -2337,6 +2407,7 @@ function routeMinutes(from, to) {
 function routeSourceTag(route) {
   if (route.source === 'kaart') return '<span class="tag source-badge source-kaart">kaart</span>'
   if (route.source === 'klok') return '<span class="tag source-badge source-zelf">met de klok</span>'
+  if (route.source === 'gpx') return '<span class="tag source-badge source-zelf">uit je gps</span>'
   return '<span class="tag source-badge source-zelf">zelf gemeten</span>'
 }
 
@@ -2345,7 +2416,8 @@ function routeSource(from, to) {
   const row = (state.data.routes || []).find((r) => r.id === id)
   if (!row) return null
   if (row.source === 'kaart') return 'kaart'
-  return row.source === 'klok' ? 'klok' : 'zelf'
+  if (row.source === 'klok') return 'klok'
+  return row.source === 'gpx' ? 'gpx' : 'zelf'
 }
 
 // De loopklok: start bij het ene podium, aankomst bij het andere. De lopende
@@ -2757,6 +2829,32 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'walk-gpx-save') {
+    const gpx = state.gpx
+    if (!gpx || gpx.seconds == null) return toast('Kies eerst een GPX-bestand')
+    const from = (document.getElementById('gpx-from') || {}).value || ''
+    const to = (document.getElementById('gpx-to') || {}).value || ''
+    if (!from || !to || from === to) return toast('Kies het podium van vertrek en van aankomst')
+    const res = await post('/api/walks', {
+      from,
+      to,
+      seconds: gpx.seconds,
+      meters: gpx.meters,
+      startedAt: gpx.startedAt,
+    })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Wandeling niet opgeslagen')
+    state.gpx = null
+    await fetchState(true)
+    toast(`Wandeling bewaard · ${res.minutes} min · ${kmText(gpx.meters)}`)
+    return
+  }
+
+  if (act === 'walk-gpx-cancel') {
+    state.gpx = null
+    render({ keepScroll: true })
+    return
+  }
+
   if (act === 'walk-cancel') {
     state.walk = null
     persistWalk()
@@ -3089,6 +3187,29 @@ document.addEventListener('click', async (event) => {
     render()
     return
   }
+})
+
+// Een gekozen GPX-bestand meteen uitlezen: tijd en afstand, geen spoor.
+document.addEventListener('change', async (event) => {
+  if (event.target.id !== 'walk-gpx') return
+  const file = event.target.files && event.target.files[0]
+  if (!file) return
+  let parsed = null
+  try {
+    parsed = parseGpx(await file.text())
+  } catch {
+    parsed = null
+  }
+  state.gpx =
+    parsed && parsed.seconds != null
+      ? { name: file.name, ...parsed }
+      : {
+          name: file.name,
+          error: parsed
+            ? 'Dit bestand heeft geen tijdsstempels, dus er is geen looptijd uit te halen.'
+            : 'Geen gps-punten in dit bestand. Van een activiteit zonder gps maakt Strava geen bruikbare GPX.',
+        }
+  render({ keepScroll: true })
 })
 
 const NEWS_DRAFT_FIELDS = { 'news-title': 'title', 'news-summary': 'summary', 'news-date': 'date', 'news-source': 'source' }
