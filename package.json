@@ -4,7 +4,7 @@
   "description": "Lowlands-planner voor twee: beoordelen, samen kiezen, dagplan, live-schema met print en plattegrond.",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/program.test.js test/artist-info.test.js test/api.test.js test/icons.test.js test/map-geometry.test.js test/queue.test.js test/leave.test.js",
+    "test": "node --test test/program.test.js test/artist-info.test.js test/api.test.js test/icons.test.js test/map-geometry.test.js test/queue.test.js test/leave.test.js test/calibration.test.js",
     "icons": "node scripts/make-icons.mjs",
     "build": "node build.mjs",
     "dev": "wrangler dev --port 8787 --local",

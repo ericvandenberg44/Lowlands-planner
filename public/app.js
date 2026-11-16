@@ -2,6 +2,7 @@
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
 import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
 import { leavePlan, routeMetersBetween, travelMinutes } from './leave.js'
+import { BIG_DEVIATION, worstStage } from './calibration.js'
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -1679,7 +1680,7 @@ function routeCheckView() {
   const rows = state.routeCheck
   if (!rows) return ''
   if (!rows.length) return '<p class="hint">Nog niets te vergelijken: vul eerst zelf een afstand in.</p>'
-  const big = rows.filter((r) => Math.abs(r.pct) >= 25)
+  const big = rows.filter((r) => Math.abs(r.pct) >= BIG_DEVIATION)
   const target = worstStage(rows)
   return `<p class="hint">${rows.length} ${rows.length === 1 ? 'overstap' : 'overstappen'} vergeleken · ${
     big.length ? `${big.length} met een groot verschil` : 'alles binnen 25%'
@@ -1688,34 +1689,19 @@ function routeCheckView() {
       .map(
         (r) =>
           `<li><span>${esc(stageName(r.from))} ↔ ${esc(stageName(r.to))}</span><b>jij ${r.userMeters} m · kaart ${r.mapMeters} m (${r.pct > 0 ? '+' : ''}${r.pct}%)</b>${
-            Math.abs(r.pct) >= 25 ? ' <span class="tag">groot verschil</span>' : ''
+            Math.abs(r.pct) >= BIG_DEVIATION ? ' <span class="tag">groot verschil</span>' : ''
           }</li>`,
       )
       .join('')}</ul>${
       target
-        ? `<p class="hint">${target.count} van deze afwijkingen gaan over ${esc(
+        ? `<p class="hint">${target.count} eigen metingen vanaf ${esc(
             stageName(target.stage),
-          )}. Dan staat dat podium waarschijnlijk op de verkeerde plek op de kaart; het verschuiven daarvan helpt meer dan de schaal.</p>
+          )} zeggen allemaal hetzelfde: het is ${target.direction > 0 ? 'verder' : 'korter'} dan de kaart tekent. Dan staat dat podium waarschijnlijk op de verkeerde plek; het verschuiven daarvan helpt meer dan de schaal.</p>
           <button class="btn ghost" style="width:100%;margin-top:6px" data-act="route-position" data-stage="${esc(
             target.stage,
           )}">Herijk de positie van ${esc(stageName(target.stage))}</button>`
         : ''
     }`
-}
-
-// Welk podium komt het vaakst terug in de grote afwijkingen? Dat is de kandidaat
-// om te verschuiven, en met minder dan drie metingen valt er niets te bepalen.
-function worstStage(rows) {
-  const counts = new Map()
-  for (const row of rows) {
-    if (Math.abs(row.pct) < 25) continue
-    for (const stage of [row.from, row.to]) counts.set(stage, (counts.get(stage) || 0) + 1)
-  }
-  let best = null
-  for (const [stage, count] of counts) {
-    if (count >= 3 && (!best || count > best.count)) best = { stage, count }
-  }
-  return best
 }
 
 function routePositionView() {
