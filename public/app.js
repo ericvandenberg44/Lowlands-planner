@@ -113,6 +113,7 @@ const state = {
   kindFilter: 'alles',
   artDay: 'alles',
   artStage: 'alles',
+  artStatus: 'bevestigd',
   routeCheck: null,
   scaleResult: null,
   prev: null,
@@ -562,7 +563,12 @@ function tipsCard() {
 
 function artiestenView() {
   const q = state.query.trim().toLowerCase()
-  const all = (state.data.acts || []).filter((a) => !a.cancelled)
+  const everything = (state.data.acts || []).filter((a) => !a.cancelled)
+  // Geruchten horen niet tussen de bevestigde namen: de twee tabbladen splitsen
+  // de lijst, zodat je alleen geruchten ziet als je er zelf naartoe gaat.
+  const rumorTotal = everything.filter(isUnconfirmed).length
+  const confirmedTotal = everything.length - rumorTotal
+  const all = everything.filter((a) => (state.artStatus === 'gerucht' ? isUnconfirmed(a) : !isUnconfirmed(a)))
   // Deze tab kijkt altijd over alle dagen; de lijst is per dag gegroepeerd.
   const base = all
   const matches = q
@@ -603,6 +609,15 @@ function artiestenView() {
     (pickedStage ? ` · ${esc(pickedStage.name)}` : '')
 
   return `
+    <div class="filters status-tabs">
+      <button class="chip ${state.artStatus === 'bevestigd' ? 'active' : ''}" data-act="art-status" data-status="bevestigd">Bevestigd <span class="sub">${confirmedTotal}</span></button>
+      <button class="chip ${state.artStatus === 'gerucht' ? 'active' : ''}" data-act="art-status" data-status="gerucht">Geruchten <span class="sub">${rumorTotal}</span></button>
+    </div>
+    ${
+      state.artStatus === 'gerucht'
+        ? '<p class="hint" style="margin-top:8px">Nog niet bevestigd: aanwijzingen en speculaties. De bron en datum staan bij Nieuws &amp; geruchten.</p>'
+        : ''
+    }
     <div class="filters">
       ${filters
         .map(
@@ -688,7 +703,23 @@ function unratedScope() {
   return 'die jij nog moet beoordelen'
 }
 
+// Gerucht of speculatie: nog niet bevestigd voor Lowlands. Alles zonder zo'n
+// status geldt als bevestigd.
+function isUnconfirmed(act) {
+  const status = String(act.status || '').toLowerCase()
+  return (
+    status === 'rumor' ||
+    status === 'rumour' ||
+    status === 'speculation' ||
+    status === 'gerucht' ||
+    status === 'speculatie'
+  )
+}
+
 function emptyArtView() {
+  if (state.artStatus === 'gerucht' && state.artFilter === 'alles') {
+    return '<div class="empty">Nog geen geruchten. Een nieuw gerucht komt mee met Nieuws &amp; geruchten.</div>'
+  }
   if (state.artFilter === 'onbeoordeeld') {
     if (state.unratedWho === 'partner' && partnerId()) return `<div class="empty">${esc(partnerName())} heeft alles beoordeeld. Netjes.</div>`
     if (state.unratedWho === 'beiden') return '<div class="empty">Niets meer open bij jullie beiden.</div>'
@@ -2273,6 +2304,17 @@ document.addEventListener('click', async (event) => {
   if (act === 'clear-search') {
     state.query = ''
     render()
+    return
+  }
+
+  if (act === 'art-status') {
+    state.artStatus = target.dataset.status === 'gerucht' ? 'gerucht' : 'bevestigd'
+    state.artFilter = 'alles'
+    state.artDay = 'alles'
+    state.artStage = 'alles'
+    state.kindFilter = 'alles'
+    render()
+    window.scrollTo({ top: 0 })
     return
   }
 

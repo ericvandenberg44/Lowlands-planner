@@ -1573,6 +1573,11 @@ textarea.field {
   color: #ff3d8b;
 }
 
+/* Bevestigd of gerucht: de twee tabbladen bovenaan de artiestenlijst. */
+.status-tabs {
+  margin-bottom: 2px;
+}
+
 .filters.subfilters {
   margin-top: 8px;
 }
