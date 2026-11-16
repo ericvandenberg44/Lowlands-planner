@@ -7,6 +7,8 @@ import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
+// Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
+import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -343,12 +345,12 @@ async function getState(env, user) {
 
   const options = []
   for (const edition of Object.values(EDITIONS)) {
-    // Zelfde grens als in de app: gerucht en speculatie tellen apart, al het
-    // andere (ook zonder dag of tijd) is bevestigd.
+    // Dezelfde lijst als in de app (public/act-status.js): gerucht en speculatie
+    // tellen apart, al het andere (ook zonder dag of tijd) is bevestigd.
     const counts = await env.DB.prepare(
       `SELECT
-         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) IN ('rumor', 'rumour', 'speculation', 'gerucht', 'speculatie') THEN 1 ELSE 0 END) AS rumors,
-         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) NOT IN ('rumor', 'rumour', 'speculation', 'gerucht', 'speculatie') THEN 1 ELSE 0 END) AS confirmed
+         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) IN (${UNCONFIRMED_STATUS_SQL}) THEN 1 ELSE 0 END) AS rumors,
+         SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) NOT IN (${UNCONFIRMED_STATUS_SQL}) THEN 1 ELSE 0 END) AS confirmed
        FROM acts WHERE edition = ?`,
     )
       .bind(edition.edition)

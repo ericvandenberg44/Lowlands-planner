@@ -3,6 +3,7 @@
 import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
 import { leavePlan, routeMetersBetween, travelMinutes } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
+import { isUnconfirmedStatus } from './act-status.js'
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -734,17 +735,10 @@ function unratedScope() {
   return 'die jij nog moet beoordelen'
 }
 
-// Gerucht of speculatie: nog niet bevestigd voor Lowlands. Alles zonder zo'n
-// status geldt als bevestigd.
+// Gerucht of speculatie: nog niet bevestigd voor Lowlands. De lijst staat in
+// public/act-status.js, dezelfde die de Worker voor de editie-tellingen gebruikt.
 function isUnconfirmed(act) {
-  const status = String(act.status || '').toLowerCase()
-  return (
-    status === 'rumor' ||
-    status === 'rumour' ||
-    status === 'speculation' ||
-    status === 'gerucht' ||
-    status === 'speculatie'
-  )
+  return isUnconfirmedStatus(act.status)
 }
 
 // Bevestigde artiesten en geruchten op één plek, zodat het dashboard en de
