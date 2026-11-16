@@ -9,7 +9,31 @@ import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePositi
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
-import { SOURCES, dutchDate, feedItems, lowlandsItems, newsIdFor, rumorTitle, updateItems } from './news-feed.js'
+import {
+  SOURCES,
+  aboutPastEdition,
+  dutchDate,
+  feedItems,
+  lowlandsItems,
+  newsIdFor,
+  rumorTitle,
+  sitemapItems,
+  officialSaleFromNews,
+  ticketSaleNews,
+  ticketmasterItems,
+  updateItems,
+} from './news-feed.js'
+// Plekken op de kaart: dezelfde soorten, grenzen en schaal als de app gebruikt.
+import { MAP_HEIGHT, MAP_WIDTH, METERS_PER_PIXEL, insideMap, spotKind } from '../public/spots.js'
+// Waar de podia in kaartpixels staan, zodat een getikte plek dezelfde schaal gebruikt.
+import { STAGE_PIXELS } from './map-places.js'
+
+// De planner kan zelf ook bellen. Meldingen van de planner hebben deze id in
+// plaats van een account, zodat beide bellers hem zien.
+const PLANNER_ALERT_USER = 'planner'
+
+// De editie waar de kaartverkoopkaart over gaat.
+const TICKET_EDITION_YEAR = 2027
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -124,6 +148,9 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS notes (user_id TEXT, act_id TEXT, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
       `CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, from_stage TEXT, to_stage TEXT, minutes INTEGER, meters INTEGER, updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS tips (id INTEGER PRIMARY KEY AUTOINCREMENT, from_user TEXT, to_user TEXT, act_id TEXT, message TEXT, created_at TEXT, read_at TEXT)`,
+      // Plekken op de kaart die je zelf tikt: wc, ehbo, eten, kraam, afspreekplek.
+      `CREATE TABLE IF NOT EXISTS spots (id TEXT PRIMARY KEY, name TEXT, kind TEXT, x REAL, y REAL, created_by TEXT, created_at TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_spots_kind ON spots (kind)`,
       // Gelopen wandelingen uit een gps-bestand: tijd en afstand, niet het spoor.
       `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT, fingerprint TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_walks_user ON walks (user_id, started_at)`,
@@ -314,6 +341,8 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/join' && request.method === 'POST') return await join(env, user, await body(request))
     if (path === '/api/profile' && request.method === 'POST') return await profile(env, user, await body(request))
     if (path === '/api/here' && request.method === 'POST') return await setHere(env, user, await body(request))
+    if (path === '/api/spots' && request.method === 'POST') return await addSpot(env, user, await body(request))
+    if (path === '/api/spots/remove' && request.method === 'POST') return await removeSpot(env, user, await body(request))
     if (path === '/api/tent' && request.method === 'POST') return await setTent(env, user, await body(request))
     if (path === '/api/rating' && request.method === 'POST') return await rate(env, user, await body(request))
     if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
@@ -372,6 +401,8 @@ async function getState(env, user) {
   const choices = await env.DB.prepare('SELECT * FROM choices').all()
   const notes = await env.DB.prepare('SELECT * FROM notes').all()
   const routes = await env.DB.prepare('SELECT * FROM routes').all()
+  const spots = await env.DB.prepare('SELECT * FROM spots ORDER BY created_at, id').all()
+  const mapScale = Number(await setting(env, 'map_scale')) || 1
   const tentRaw = await setting(env, 'tent')
   let tent = null
   try {
@@ -411,13 +442,32 @@ async function getState(env, user) {
     })
   }
 
+  // Een bericht over een editie die al geweest is hoort niet in de planning,
+  // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12 over
+  // Lowlands 2026 noemen vaak geen jaartal in de titel. De officiële
+  // verkoopdatum komt uit precies deze lijst, dus geen twee definities van
+  // "wat er in de app staat".
+  const visibleNews = (news.results || [])
+    .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
+    .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
+
   return json(
     {
       festival,
       edition: { active, options, pendingSwitch: await pendingSwitchInfo(env, active) },
       me: me ? { id: me.id, name: me.name, here: me.here || null, lastSeenChange: lastSeen, lastSeenAlert } : null,
       users: users.results || [],
-      stages: stages.results || [],
+      stages: (stages.results || []).map((stage) => ({ ...stage, ...(STAGE_PIXELS[stage.id] || {}) })),
+      // Plekken die je zelf op de kaart hebt gezet, en de schaal waarmee de app
+      // de afstand ernaartoe rekent — dezelfde als die van de podia.
+      spots: spots.results || [],
+      map: {
+        width: MAP_WIDTH,
+        height: MAP_HEIGHT,
+        scale: mapScale,
+        metersPerPixel: Number((METERS_PER_PIXEL * mapScale).toFixed(6)),
+        stages: STAGE_PIXELS,
+      },
       acts: acts.results || [],
       ratings: ratings.results || [],
       choices: choices.results || [],
@@ -428,7 +478,13 @@ async function getState(env, user) {
       canImportWalks: Boolean(importOwner) && importOwner === user.sub,
       tips: tips.results || [],
       changes: (changes.results || []).map((c) => ({ ...c, isNew: Number(c.id) > lastSeen })),
-      news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
+      // Een bericht over een editie die al geweest is hoort niet in de planning,
+      // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12
+      // over Lowlands 2026 noemen vaak geen jaartal in de titel.
+      news: visibleNews,
+      // De officiële verkoopdatum uit het nieuws van lowlands.nl zelf, zodat de
+      // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
+      sale: officialSaleFromNews(visibleNews, { editionYear: TICKET_EDITION_YEAR }),
       newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
       // De tent: één punt voor jullie samen, of null als hij nog niet is vastgelegd.
@@ -469,6 +525,49 @@ async function profile(env, user, data) {
 // Waar je staat: bij een podium of op de camping. Hiermee heeft het
 // vertrekadvies ook bij het eerste optreden van de dag een vertrekpunt, in
 // plaats van te moeten raden. Per account, want jullie staan niet altijd samen.
+// Een plek op de kaart zetten: wc, ehbo, eten, kraam of afspreekplek. De tik
+// komt als kaartpixel binnen, in dezelfde wereld als de podia, zodat de afstand
+// met dezelfde schaal en 3 km/u gaat. De id mag van de app komen (dan kan een
+// plek die offline is gezet dezelfde id houden); anders maken we er een.
+async function addSpot(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const kind = spotKind(data && data.kind)
+  if (!kind) return json({ error: 'Onbekend soort plek' }, 400)
+  const x = Number(data.x)
+  const y = Number(data.y)
+  if (!insideMap(x, y)) return json({ error: 'Die plek ligt buiten de kaart' }, 400)
+
+  const name = String(data.name || '').trim().slice(0, 40) || kind.label
+  const given = String(data.id || '')
+  const id = /^spot-[0-9a-z-]{8,}$/i.test(given) ? given : `spot-${crypto.randomUUID()}`
+  const stamp = now()
+
+  try {
+    await env.DB.prepare('INSERT INTO spots (id, name, kind, x, y, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, name, kind.id, Math.round(x), Math.round(y), user.sub, stamp)
+      .run()
+  } catch {
+    // Dezelfde plek nog eens versturen (bijvoorbeeld uit de wachtrij): geen tweede rij.
+    return json({ ok: true, duplicate: true, id })
+  }
+  return json({ ok: true, spot: { id, name, kind: kind.id, x: Math.round(x), y: Math.round(y), created_at: stamp } })
+}
+
+// Een plek weghalen. Iedereen mag dat: het is gedeelde kaart, net als de afstanden.
+async function removeSpot(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String((data && data.id) || '')
+  if (!id) return json({ error: 'Onbekende plek' }, 400)
+  const row = await env.DB.prepare('SELECT id FROM spots WHERE id = ?').bind(id).first()
+  if (!row) return json({ error: 'Plek niet gevonden' }, 404)
+  await env.DB.prepare('DELETE FROM spots WHERE id = ?').bind(id).run()
+  return json({ ok: true })
+}
+
 async function setHere(env, user, data) {
   const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
   if (!me) return json({ error: 'Join required' }, 403)
@@ -1178,9 +1277,10 @@ function newsSources(env) {
         return list
           .map((source) => ({
             name: String(source.name || 'Bron').slice(0, 40),
-            type: source.type === 'html' ? 'html' : 'rss',
+            type: source.type === 'html' ? 'html' : source.type === 'ticketmaster' ? 'ticketmaster' : 'rss',
             official: Boolean(source.official),
             urls: (Array.isArray(source.urls) ? source.urls : [source.url]).filter(Boolean).map(String),
+            sitemap: source.sitemap ? String(source.sitemap) : null,
           }))
           .filter((source) => source.urls.length)
       }
@@ -1204,6 +1304,7 @@ async function refreshNews(env) {
 
   for (const source of newsSources(env)) {
     let found = []
+    let sourceError = null
     // De officiële updates staan in HTML; de andere bronnen leveren RSS.
     if (source.type === 'html') {
       try {
@@ -1216,6 +1317,41 @@ async function refreshNews(env) {
         }
       } catch {
         // Volgende bron; onderaan blijkt of er helemaal niets bereikbaar was.
+      }
+      // Terugval: levert de pagina geen enkel bericht meer op (bijvoorbeeld na
+      // een restyling), dan komen de updates uit de sitemap, met de echte
+      // lastmod-datums. Alleen dan — anders blijft de pagina de bron.
+      if (!found.length && source.sitemap) {
+        try {
+          const res = await fetch(source.sitemap, { headers: { accept: 'application/xml, text/xml;q=0.9' } })
+          if (res.ok) {
+            reached = true
+            const items = sitemapItems(await res.text())
+            checked += items.length
+            found = items
+          }
+        } catch {
+          // Geen sitemap: dan blijft het bij wat de pagina opleverde.
+        }
+      }
+    } else if (source.type === 'ticketmaster') {
+      // De concertenlijst achter de artiestpagina. Een 2027-event is nieuws,
+      // ook als lowlands.nl nog niets zegt: daarom wordt zo'n bericht belangrijk
+      // en belt de planner.
+      try {
+        const res = await fetch(source.urls[0], { headers: { accept: 'application/json' } })
+        if (res.ok) {
+          reached = true
+          const events = ticketmasterItems(await res.text(), today)
+          checked += events.length
+          found = events.slice(0, 4)
+        } else {
+          sourceError = `${source.name}: HTTP ${res.status}`
+        }
+      } catch {
+        // Volgende bron; de fout gaat mee naar buiten zodat een bron die niet
+        // antwoordt niet stilzwijgend als "niets nieuws" doorgaat.
+        sourceError = `${source.name}: niet bereikbaar`
       }
     } else {
       // Eerst de eigen tagpagina van een bron, dan de brede feed als terugval.
@@ -1233,7 +1369,7 @@ async function refreshNews(env) {
         }
       }
     }
-    perSource.push({ name: source.name, found: found.length })
+    perSource.push({ name: source.name, found: found.length, ...(sourceError ? { error: sourceError } : {}) })
     items = items.concat(found.map((item) => ({ ...item, name: source.name, official: source.official })))
   }
 
@@ -1253,15 +1389,29 @@ async function refreshNews(env) {
 
   const stamp = now()
   let added = 0
+  let ticketAlerts = 0
+  // Eén bel per onderwerp: de eerste keer dat er nieuws over de kaartverkoop
+  // binnenkomt belt de planner. Later nieuws blijft belangrijk, maar belt niet
+  // opnieuw — anders rinkelt de telefoon bij elke bron die hetzelfde meldt.
+  let ticketAlerted = Boolean(await setting(env, 'ticket_sale_alert'))
+
   for (const item of items) {
     const id = newsIdFor(item.link)
     if (known.has(id) || known.has(item.link)) continue
     // Wat lowlands.nl zelf plaatst is nieuws; bij de andere bronnen bepaalt de
     // titel of het een gerucht is.
-    const kind = item.official ? 'nieuws' : rumorTitle(item.title) ? 'gerucht' : 'nieuws'
+    const kind =
+      item.kind === 'gerucht' || item.kind === 'nieuws'
+        ? item.kind
+        : item.official
+          ? 'nieuws'
+          : rumorTitle(item.title)
+            ? 'gerucht'
+            : 'nieuws'
+    const ticket = item.sale === true || ticketSaleNews(item, { official: item.official })
     await env.DB.prepare(
       `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL, 'feed', ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'feed', ?)`,
     )
       .bind(
         id,
@@ -1271,15 +1421,27 @@ async function refreshNews(env) {
         item.publishedAt,
         item.link,
         `${item.name}, ${dutchDate(item.publishedAt)}`,
+        ticket ? 1 : 0,
+        ticket ? PLANNER_ALERT_USER : null,
+        ticket ? stamp : null,
         stamp,
       )
       .run()
     known.add(id)
     known.add(item.link)
     added += 1
+
+    if (ticket && !ticketAlerted) {
+      await env.DB.prepare('INSERT INTO news_alerts (news_id, user_id, created_at) VALUES (?, ?, ?)')
+        .bind(id, PLANNER_ALERT_USER, stamp)
+        .run()
+      await setSetting(env, 'ticket_sale_alert', id)
+      ticketAlerted = true
+      ticketAlerts += 1
+    }
   }
 
-  return json({ ok: true, checked, added, error, sources: perSource })
+  return json({ ok: true, checked, added, ticketAlerts, error, sources: perSource })
 }
 
 // Nieuws toevoegen: titel is verplicht, een bron mag leeg zijn maar wordt dan ook

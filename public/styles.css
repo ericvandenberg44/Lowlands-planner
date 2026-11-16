@@ -2134,6 +2134,177 @@ textarea.notitie {
   padding-top: 8px;
 }
 
+/* De kaart met de plekken die je zelf tikt (wc, ehbo, eten, kraam, afspraak).
+   Eén neutrale stijl, want de beoordelingskleuren blijven voor beoordelingen. */
+.map-wrap {
+  position: relative;
+}
+
+.map-spot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.74);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.spot-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.spot-form .btn {
+  width: 100%;
+}
+
+@media (min-width: 520px) {
+  .spot-form {
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+  }
+
+  .spot-form .btn {
+    width: auto;
+  }
+}
+
+.spot-ref {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.spot-ref select {
+  flex: 1;
+}
+
+.spot-list li {
+  flex-wrap: wrap;
+}
+
+/* Kaartverkoop: een verwachting met aftelklok. Het etiket zegt het zelf, en de
+   blokken zijn neutraal — de beoordelingskleuren blijven voor beoordelingen. */
+.ticket-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ticket-badge {
+  border: 1px dashed var(--muted);
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.ticket-badge.official {
+  border: 1px solid var(--lime);
+  background: var(--lime);
+  color: #101014;
+}
+
+.ticket-when {
+  margin: 8px 0 10px;
+  font-size: 17px;
+}
+
+.ticket-count {
+  display: flex;
+  gap: 8px;
+}
+
+.ticket-block {
+  flex: 1;
+  padding: 8px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-2);
+  text-align: center;
+}
+
+.ticket-block b {
+  display: block;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.ticket-block i {
+  font-style: normal;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ticket-started {
+  font-weight: 700;
+}
+
+.ticket-history {
+  margin-top: 12px;
+}
+
+.ticket-history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ticket-row {
+  display: grid;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.ticket-row b {
+  font-variant-numeric: tabular-nums;
+}
+
+/* De afstanden vanaf de camping in één lijst: naam, meter, wat er al bekend is. */
+.camping-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.camping-row {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.camping-name {
+  font-weight: 600;
+}
+
+.camping-input {
+  text-align: right;
+}
+
+.camping-note {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
 /* Wat nog niet verzonden is (offline ingevoerd) staat als teller in de topbar. */
 .queue-badge {
   display: inline-flex;
@@ -2175,3 +2346,57 @@ textarea.notitie {
 
 /* Strava-import: het bestandsveld hoort bij de rest van de kaart. */
 .walk-import input[type="file"] { width: 100%; margin-bottom: 8px; }
+
+/* Weer: per festivaldag de verwachting, met de cijfers los van het advies. */
+.weather-day {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.weather-card .weather-day:first-of-type {
+  border-top: 0;
+  margin-top: 8px;
+  padding-top: 0;
+}
+
+.weather-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.weather-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.weather-slot {
+  display: flex;
+  flex-direction: column;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.weather-slot b {
+  color: var(--text);
+  font-size: 16px;
+  letter-spacing: 0;
+}
+
+.weather-facts {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.weather-line {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}

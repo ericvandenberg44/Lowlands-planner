@@ -7,6 +7,8 @@ import {
   queueSummary,
   routeOp,
   shouldRetry,
+  spotAddOp,
+  spotRemoveOp,
   tentOp,
   upsertOp,
   walkOp,
@@ -16,6 +18,27 @@ import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
+import {
+  EXPECTED_SALE,
+  OFFICIAL_TICKETS_URL,
+  SALE_HISTORY,
+  countdownParts,
+  countdownText,
+  officialFromState,
+  saleDayLabel,
+  saleMoment,
+  salePattern,
+  saleStatus,
+} from './tickets.js'
+import {
+  insideMap,
+  metersOnMap,
+  SPOT_KINDS,
+  spotIcon,
+  spotKind,
+  spotLabel,
+  walkMinutesFor,
+} from './spots.js'
 import {
   accuracyText,
   GEO_POINTS_KEY,
@@ -35,6 +58,19 @@ import {
   walkSeconds,
   WALK_CLOCK_KEY,
 } from './walkclock.js'
+import {
+  LOWLANDS_DAYS,
+  WEATHER_CACHE_KEY,
+  WEATHER_FRESH_MS,
+  WEATHER_PLACE,
+  WEATHER_SOURCE,
+  beaufort,
+  forecastStatus,
+  weatherAdvice,
+  weatherCodeText,
+  weatherDays,
+  weatherUrl,
+} from './weather.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
 // sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
@@ -44,6 +80,10 @@ const QUEUE_KEY = 'll27:queue'
 // De loopklok op het terrein. Staat hier om dezelfde reden als de wachtrij-
 // sleutel: de startcode leest hem al meteen, de functies staan verderop.
 let walkClockTimer = null
+
+// De aftelklok van de kaartverkoop telt per seconde door zonder de pagina
+// opnieuw te bouwen.
+let ticketTimer = null
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -177,7 +217,18 @@ const state = {
   newsForm: false,
   newsKind: 'nieuws',
   newsDraft: { title: '', summary: '', date: todayISO(), source: '', alert: false },
+  // Plekken op de kaart: soort, of je aan het tikken bent, vanaf welke plek de
+  // afstand geldt, en welke plek op verwijderen wacht.
+  spotKind: 'wc',
+  spotName: '',
+  spotMode: false,
+  spotRef: null,
+  spotConfirm: null,
 }
+
+// Het weerbericht leeft naast de staat: het is geen gedeelde data maar een
+// verwachting van buiten, die ook zonder bereik uit de opslag komt.
+let weather = { loading: false, payload: null, at: null, error: null, nextTry: 0 }
 
 const $app = () => document.getElementById('app')
 
@@ -195,6 +246,7 @@ state.walk = loadWalk()
 state.geoPoints = loadGeoPoints()
 walkClockTick()
 loadCache()
+readWeatherCache()
 render()
 fetchState()
 
@@ -383,6 +435,8 @@ function render({ keepScroll = false } = {}) {
     if (next) next.scrollTop = sheetScroll
   }
   bindFocus()
+  ticketTick()
+  loadWeather()
   scrollSchemaToNow()
   if (keepScroll) {
     if (pageScroll) window.scrollTo(0, pageScroll)
@@ -556,6 +610,276 @@ function brandHero() {
   </div>`
 }
 
+/* ----------------------------- kaartverkoop ------------------------------ */
+
+function padCount(value) {
+  return String(value).padStart(2, '0')
+}
+
+// De blokken van de aftelklok. Ze hebben een eigen id, zodat de teller per
+// seconde kan bijwerken zonder de rest van het scherm aan te raken.
+function countdownBlocks(parts, status) {
+  if (parts.started) return `<span class="ticket-started">${esc(status.started)}</span>`
+  const block = (id, value, unit) =>
+    `<span class="ticket-block"><b id="${id}">${value}</b><i>${unit}</i></span>`
+  return [
+    block('ticket-days', parts.days, parts.days === 1 ? 'dag' : 'dagen'),
+    block('ticket-hours', padCount(parts.hours), 'uur'),
+    block('ticket-minutes', padCount(parts.minutes), 'min'),
+    block('ticket-seconds', padCount(parts.seconds), 'sec'),
+  ].join('')
+}
+
+function ticketHistoryRow(entry) {
+  const when = entry.date
+    ? `${saleDayLabel(entry.date, 'short')}${entry.time ? ` · ${entry.time}` : ''}`
+    : 'geen reguliere verkoop'
+  return `<li class="ticket-row">
+    <div><b>${entry.year}</b> · ${esc(when)}${entry.price ? ` · ${esc(entry.price)}` : ''}</div>
+    ${entry.note ? `<div class="hint">${esc(entry.note)}</div>` : ''}
+    <a class="hint" href="${esc(entry.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(
+      entry.sourceLabel,
+    )} ↗</a>
+  </li>`
+}
+
+// De officiële datum komt uit het nieuws van lowlands.nl; is die er niet, dan
+// blijft het bij de verwachting uit tickets.js.
+function officialSale() {
+  return officialFromState(state.data && state.data.sale)
+}
+
+// De kaartverkoop: een verwachting met aftelklok, en de echte momenten sinds
+// 2019 als bewijs. Is er een officiële datum, dan zegt de kaart dat; anders
+// staat er met zoveel woorden dat lowlands.nl nog niets heeft gemeld.
+function ticketCard() {
+  const stateSale = state.data && state.data.sale
+  const official = officialFromState(stateSale)
+  const status = saleStatus(Boolean(official))
+  const target = official || EXPECTED_SALE
+  const parts = countdownParts(Date.now(), saleMoment(target))
+  const pattern = salePattern()
+  const when = saleDayLabel(target.date)
+  const source = official && official.source && official.source.link ? official.source : null
+  const reason = `De ${pattern.sales} reguliere verkopen sinds 2019 begonnen ${
+    pattern.allSaturdays ? 'alle op een zaterdag' : 'op een zaterdag'
+  } in februari${pattern.allEleven ? ' om 11:00' : ''}.`
+  const clock = parts
+    ? `<div class="ticket-count" id="ticket-countdown" role="timer" aria-label="${esc(
+        `${countdownText(parts)} ${status.countdown}`,
+      )}">${countdownBlocks(parts, status)}</div>`
+    : '<p class="hint" style="margin:0">De tijd noemt lowlands.nl nog niet; zonder tijd geen aftelklok.</p>'
+  return `<div class="card ticket-card" style="margin-top:12px">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Kaartverkoop 2027</span>
+      <span class="ticket-badge${status.confirmed ? ' official' : ''}">${esc(status.badge)}</span>
+    </div>
+    <p class="ticket-when"><b>${esc(when)}${target.time ? ` · ${esc(target.time)}` : ''}</b> <span class="hint">via ${esc(
+      target.seller,
+    )} · ${esc(status.day)}</span></p>
+    ${clock}
+    <p class="hint" style="margin:10px 0 0">${
+      status.confirmed
+        ? source
+          ? `Bevestigd door lowlands.nl: <a href="${esc(source.link)}" target="_blank" rel="noopener noreferrer">${esc(
+              source.title || 'het officiële bericht',
+            )}</a> · ${esc(source.label)}`
+          : 'Bevestigd: lowlands.nl heeft de verkoop voor 2027 bekendgemaakt.'
+        : `Geschat, <b>niet bevestigd</b>: ${
+            stateSale && !stateSale.date
+              ? `lowlands.nl meldt de verkoop wel, maar zonder datum die de app kan lezen — <a href="${esc(
+                  stateSale.link || '',
+                )}" target="_blank" rel="noopener noreferrer">open het bericht</a>.`
+              : 'er staat nog geen officieel bericht over de verkoop van 2027 in de updates van lowlands.nl.'
+          } ${reason}`
+    }</p>
+    <details class="ticket-history">
+      <summary>De verkoopmomenten 2019–2026</summary>
+      <ul class="list-plain">${SALE_HISTORY.map(ticketHistoryRow).join('')}</ul>
+    </details>
+    <p class="hint" style="margin:10px 0 0">Officiële ticketinfo: <a href="${OFFICIAL_TICKETS_URL}" target="_blank" rel="noopener noreferrer">lowlands.nl/tickets</a></p>
+  </div>`
+}
+
+// Eén keer de klok bijwerken. Geeft false als de kaart niet in beeld is, zodat
+// de teller zichzelf kan stoppen.
+function paintCountdown() {
+  const el = document.getElementById('ticket-countdown')
+  if (!el) return false
+  const official = officialSale()
+  const status = saleStatus(Boolean(official))
+  const parts = countdownParts(Date.now(), saleMoment(official || EXPECTED_SALE))
+  if (!parts) return false
+  el.setAttribute('aria-label', `${countdownText(parts)} ${status.countdown}`)
+  if (parts.started) {
+    if (!el.classList.contains('started')) {
+      el.classList.add('started')
+      el.innerHTML = `<span class="ticket-started">${esc(status.started)}</span>`
+    }
+    return true
+  }
+  const set = (id, value) => {
+    const node = document.getElementById(id)
+    if (node) node.textContent = value
+  }
+  set('ticket-days', parts.days)
+  set('ticket-hours', padCount(parts.hours))
+  set('ticket-minutes', padCount(parts.minutes))
+  set('ticket-seconds', padCount(parts.seconds))
+  return true
+}
+
+function ticketTick() {
+  if (!document.getElementById('ticket-countdown') || ticketTimer) return
+  ticketTimer = setInterval(() => {
+    if (!paintCountdown()) {
+      clearInterval(ticketTimer)
+      ticketTimer = null
+    }
+  }, 1000)
+}
+
+// Een verborgen tab krijgt van de browser veel minder tikken; bij terugkomst
+// staat de klok meteen weer goed.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') paintCountdown()
+})
+
+/* --------------------------------- weer ---------------------------------- */
+
+// De laatste verwachting bewaren, zodat de kaart ook zonder bereik iets zegt.
+function readWeatherCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WEATHER_CACHE_KEY) || 'null')
+    if (raw && raw.payload && raw.at) {
+      weather.payload = raw.payload
+      weather.at = raw.at
+    }
+  } catch {
+    // Kapotte of geblokkeerde opslag: dan gewoon opnieuw ophalen.
+  }
+}
+
+function weatherFresh() {
+  const at = Date.parse(String(weather.at || ''))
+  return Boolean(weather.payload) && Number.isFinite(at) && Date.now() - at < WEATHER_FRESH_MS
+}
+
+// Eén keer per half uur, en alleen als de festivaldagen binnen het bereik van
+// de weerdienst vallen. Buiten dat bereik vragen we niets op: dan zou elk
+// verzoek een fout opleveren en wist de kaart niet meer dan "nog te vroeg".
+async function loadWeather(force = false) {
+  if (weather.loading) return
+  if (!force && weatherFresh()) return
+  if (!force && Date.now() < weather.nextTry) return
+  if (forecastStatus(LOWLANDS_DAYS, todayISO()).state !== 'forecast') return
+  const url = weatherUrl(LOWLANDS_DAYS)
+  if (!url) return
+  weather.loading = true
+  try {
+    const res = await fetch(url, { headers: { accept: 'application/json' } })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const payload = await res.json()
+    weather.payload = payload
+    weather.at = new Date().toISOString()
+    weather.error = null
+    weather.nextTry = 0
+    try {
+      localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ at: weather.at, payload }))
+    } catch {
+      // Zonder opslag werkt de kaart ook; hij moet alleen opnieuw ophalen.
+    }
+  } catch (err) {
+    weather.error = err && err.message ? err.message : 'onbekend'
+    // Niet bij elke render opnieuw proberen.
+    weather.nextTry = Date.now() + 10 * 60 * 1000
+  } finally {
+    weather.loading = false
+  }
+  if (state.data) render({ keepScroll: true })
+}
+
+function weatherTemp(value) {
+  return value == null ? '–' : `${Math.round(value)}°`
+}
+
+function weatherDecimal(value) {
+  return String(Math.round(value * 10) / 10).replace('.', ',')
+}
+
+function weatherDayView(day) {
+  const advice = weatherAdvice(day)
+  const code = weatherCodeText(day.code)
+  const facts = []
+  if (day.rainChance != null) {
+    facts.push(`neerslag ${Math.round(day.rainChance)}%${day.rainMm == null ? '' : ` (${weatherDecimal(day.rainMm)} mm)`}`)
+  }
+  if (day.cloud != null) facts.push(`bewolking ${Math.round(day.cloud)}%`)
+  if (day.wind != null) {
+    facts.push(
+      `wind ${beaufort(day.wind)} Bft (${Math.round(day.wind)} km/u)${day.gusts == null ? '' : `, vlagen ${Math.round(day.gusts)}`}`,
+    )
+  }
+  if (day.uv != null) facts.push(`UV ${weatherDecimal(day.uv)}`)
+  const slots = (day.slots || [])
+    .map((slot) => `<span class="weather-slot"><b>${weatherTemp(slot.temp)}</b>${esc(slot.key)}</span>`)
+    .join('')
+  const lines = []
+  if (advice && advice.sun) {
+    const alert = advice.sun.level === 'alert' ? ' <span class="tag important">ZONNEBRAND</span>' : ''
+    lines.push(`☀️ ${esc(advice.sun.text)}${alert}`)
+  }
+  if (advice && advice.rain) lines.push(`🌧️ ${esc(advice.rain)}`)
+  if (advice && advice.clothing) lines.push(`🧥 ${esc(advice.clothing)}`)
+  if (advice && advice.wind) lines.push(`💨 ${esc(advice.wind)}`)
+  return `<div class="weather-day">
+    <div class="weather-head">
+      <b>${esc(saleDayLabel(day.date, 'short'))}</b>
+      <span class="hint">${day.max == null ? '' : `max ${weatherTemp(day.max)}`}${day.min == null ? '' : `${day.max == null ? '' : ' · '}min ${weatherTemp(day.min)}`}${code ? ` · ${code.icon} ${esc(code.text)}` : ''}</span>
+    </div>
+    <div class="weather-slots">${slots}</div>
+    ${facts.length ? `<p class="weather-facts">${esc(facts.join(' · '))}</p>` : ''}
+    ${lines.map((line) => `<p class="weather-line">${line}</p>`).join('')}
+  </div>`
+}
+
+function weatherCard() {
+  const status = forecastStatus(LOWLANDS_DAYS, todayISO())
+  const days = status.state === 'forecast' && weather.payload ? weatherDays(weather.payload, LOWLANDS_DAYS) : []
+  const label = days.length ? 'verwachting' : status.state === 'past' ? 'geweest' : 'nog te vroeg'
+  let body = ''
+  if (status.state === 'past') {
+    body = '<p class="hint" style="margin:8px 0 0">Deze festivaldagen zijn geweest; er is geen voorspelling meer om te tonen.</p>'
+  } else if (status.state !== 'forecast') {
+    const opens = status.opensOn ? `vanaf ${saleDayLabel(status.opensOn, 'short')}` : 'ongeveer twee weken voor de eerste dag'
+    body = `<p class="hint" style="margin:8px 0 0">Nog geen verwachting: een bruikbaar weerbericht gaat ongeveer twee weken vooruit. ${esc(
+      opens.charAt(0).toUpperCase() + opens.slice(1),
+    )} komt hier het weer voor de drie dagen${status.daysUntil == null ? '' : ` — nog ${status.daysUntil} dagen`}.</p>`
+  } else if (!days.length) {
+    body = weather.error
+      ? `<p class="hint" style="margin:8px 0 0">Het weer kon niet opgehaald worden (${esc(weather.error)}).${
+          weather.at ? ` De laatste versie is van ${esc(new Date(weather.at).toLocaleString('nl-NL'))}.` : ''
+        }</p>`
+      : '<p class="hint" style="margin:8px 0 0">Weer ophalen…</p>'
+  } else {
+    const fetched = weather.at ? new Date(weather.at).toLocaleString('nl-NL') : ''
+    body = `${days.map(weatherDayView).join('')}
+      <p class="hint" style="margin:10px 0 0">Verwachting, geen garantie · opgehaald ${esc(fetched)}${
+        weather.error ? ' · verversen mislukte, dit is de laatste versie' : ''
+      } · <a href="${WEATHER_SOURCE}" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · <button class="btn ghost" data-act="weather-refresh">Opnieuw</button></p>`
+  }
+  return `<div class="card weather-card" style="margin-top:12px">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Weer op Lowlands 2027</span>
+      <span class="ticket-badge">${esc(label)}</span>
+    </div>
+    <p class="hint" style="margin:2px 0 0">${esc(WEATHER_PLACE.detail)}, ${esc(WEATHER_PLACE.name)} · ${esc(
+      saleDayLabel(LOWLANDS_DAYS[0], 'short'),
+    )} t/m ${esc(saleDayLabel(LOWLANDS_DAYS[2], 'short'))}</p>
+    ${body}
+  </div>`
+}
+
 /* ------------------------------ dashboard -------------------------------- */
 
 function dashboardView() {
@@ -572,6 +896,8 @@ function dashboardView() {
 
   return `
     ${brandHero()}
+    ${ticketCard()}
+    ${weatherCard()}
     <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
     ${nieuwsView()}
     ${liveCard()}
@@ -736,7 +1062,7 @@ function hereCard() {
   if (here === 'camping') {
     hint = campingKnown
       ? 'Je staat op de camping. Het advies rekent met de afstand vanaf de camping naar het podium.'
-      : 'Je staat op de camping, maar de afstand camping → podium is nog niet bekend. Meet hem één keer en vul hem in bij de plattegrond (van… camping); daarna rekent het advies ermee.'
+      : 'Je staat op de camping, maar de afstand camping → podium is nog niet bekend. Vul hem één keer in op de plattegrond, onder <b>Camping → podium</b>; daarna rekent het advies ermee.'
   } else if (here) {
     hint = `Je staat bij ${esc(placeName(here))}. Het advies rekent vanaf daar, ook als je nog niets hebt gezien.`
   } else {
@@ -751,6 +1077,7 @@ function hereCard() {
         <option value="camping"${here === 'camping' ? ' selected' : ''}>Camping</option>
       </select>
       <button class="btn" data-act="here-save">Bewaren</button>
+      ${here === 'camping' && !campingKnown ? '<button class="btn ghost" data-act="tab" data-tab="plattegrond">Afstanden invullen</button>' : ''}
     </div>
     <p class="hint" style="margin:6px 0 0">${hint}</p>
   </div>`
@@ -1631,13 +1958,14 @@ function newsFreshness(items) {
 // De bel: alleen meldingen van de ander, en alleen zolang je ze niet hebt gezien.
 function newsAlertView(alerts) {
   const names = [...new Set(alerts.map((a) => userById(a.user_id)))]
+  const onlyPlanner = names.length === 1 && names[0] === 'de planner'
   const items = []
   for (const alert of alerts) {
     const item = (state.data.news || []).find((n) => n.id === alert.news_id)
     if (item && !items.some((n) => n.id === item.id)) items.push(item)
   }
   return `<div class="card news-alert" style="margin-top:12px">
-    <b>🔔 ${esc(names.join(' en '))} waarschuwt je</b>
+    <b>🔔 ${onlyPlanner ? 'De planner waarschuwt je' : `${esc(names.join(' en '))} waarschuwt je`}</b>
     <p class="hint" style="margin:6px 0 10px">${esc(items.map((n) => n.title).join(' · '))}</p>
     <button class="btn pink" data-act="news-seen">Gezien</button>
   </div>`
@@ -1774,17 +2102,217 @@ function walkCard(w) {
 
 /* ------------------------------ plattegrond ------------------------------ */
 
+// De afstand vanaf de camping naar een podium, zoals hij nu in de routes staat.
+function campingRoute(stageId) {
+  const id = ['camping', stageId].sort().join('|')
+  return (state.data.routes || []).find((r) => r.id === id) || null
+}
+
+// De camping ligt voor elk podium op een andere afstand, en die tien los invullen
+// via het algemene formulier is onnodig werk. Deze lijst zet ze onder elkaar en
+// bewaart in één keer wat je hebt ingevuld; wat je leeg laat blijft staan.
+function campingDistanceView() {
+  const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  if (!stages.length) return ''
+  const known = stages.filter((s) => campingRoute(s.id)).length
+  return `
+    <div class="section-title"><b>Camping → podium</b> · ${known}/${stages.length} bekend</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Vul hier hoe ver je vanaf de camping naar elk podium loopt, in meter. Je kunt meerdere podia tegelijk invullen en in één keer bewaren; wat je leeg laat blijft zoals het is. Deze afstand gebruikt het vertrekadvies als je bij <b>Waar sta je</b> op Camping staat.</p>
+      <div class="camping-list">
+        ${stages
+          .map((stage) => {
+            const route = campingRoute(stage.id)
+            return `<label class="camping-row">
+              <span class="camping-name">${esc(stage.name)}</span>
+              <input class="field camping-input" type="number" min="10" max="3000" step="10" inputmode="numeric"
+                data-camping="${esc(stage.id)}" value="${route ? routeMeters(route) : ''}" placeholder="—"
+                aria-label="Afstand camping naar ${esc(stage.name)} in meter" />
+              <span class="camping-note">${route ? `${Number(route.minutes)} min · ${routeSourceTag(route)}` : 'nog niet bekend'}</span>
+            </label>`
+          })
+          .join('')}
+      </div>
+      <div class="filter-row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn" data-act="camping-save">Alle ingevulde afstanden bewaren</button>
+      </div>
+    </div>`
+}
+
+/* --------------------------- plekken op de kaart -------------------------- */
+
+// De plek waar de afstand vandaan gerekend wordt: het podium waar je staat als
+// je dat hebt gekozen, anders Alpha. Je kunt ook een andere plek kiezen.
+function defaultSpotRef() {
+  const here = (state.data.me && state.data.me.here) || ''
+  const stages = (state.data.map && state.data.map.stages) || {}
+  return here && stages[here] ? `stage:${here}` : 'stage:alpha'
+}
+
+function spotRefPoint() {
+  const ref = state.spotRef || defaultSpotRef()
+  const map = state.data.map || {}
+  if (ref.startsWith('spot:')) {
+    const id = ref.slice(5)
+    const spot = (state.data.spots || []).find((s) => s.id === id)
+    return spot ? { label: spotLabel(spot), point: spot } : null
+  }
+  const stageId = ref.replace('stage:', '')
+  const point = (map.stages || {})[stageId]
+  const stage = (state.data.stages || []).find((s) => s.id === stageId)
+  return point ? { label: stage ? stage.name : stageId, point } : null
+}
+
+// De punten op de kaart zelf. Ze liggen op een percentage van de afbeelding,
+// zodat ze meeschalen met elke schermbreedte.
+function spotMarkers() {
+  const map = state.data.map || {}
+  const spots = state.data.spots || []
+  if (!map.width || !map.height) return ''
+  return spots
+    .filter((spot) => Number.isFinite(Number(spot.x)) && Number.isFinite(Number(spot.y)))
+    .map((spot) => {
+      const left = (Number(spot.x) / map.width) * 100
+      const top = (Number(spot.y) / map.height) * 100
+      return `<span class="map-spot kind-${esc(spot.kind)}" style="left:${left.toFixed(2)}%;top:${top.toFixed(2)}%" title="${esc(
+        spotLabel(spot),
+      )}" aria-label="${esc(spotLabel(spot))}">${spotIcon(spot)}</span>`
+    })
+    .join('')
+}
+
+// De plekkenlijst: soort kiezen, op de kaart tikken, en per plek de afstand tot
+// het punt waar je staat (of een ander punt dat je kiest).
+function spotSection() {
+  const map = state.data.map || {}
+  const spots = (state.data.spots || []).slice()
+  const mpp = Number(map.metersPerPixel) || 0
+  const ref = spotRefPoint()
+  const chosen = state.spotRef || defaultSpotRef()
+  const withDistance = spots
+    .map((spot) => ({ spot, meters: ref ? metersOnMap(spot, ref.point, mpp) : null }))
+    .sort((a, b) => (a.meters == null ? Infinity : a.meters) - (b.meters == null ? Infinity : b.meters))
+  const stages = (state.data.stages || [])
+    .filter((stage) => (map.stages || {})[stage.id])
+    .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+
+  const rows = withDistance
+    .map(({ spot, meters }) => {
+      const kind = spotKind(spot.kind)
+      const distance = meters == null ? 'afstand onbekend' : `${meters} m · ${walkMinutesFor(meters)} min`
+      const remove =
+        state.spotConfirm === spot.id
+          ? `<button class="chip danger" data-act="spot-remove" data-id="${esc(spot.id)}">Weg</button> <button class="chip" data-act="spot-remove-cancel">Nee</button>`
+          : `<button class="chip" data-act="spot-ask" data-id="${esc(spot.id)}" aria-label="Plek verwijderen">✕</button>`
+      return `<li>
+        <span>${esc(spotIcon(spot))} <b>${esc(spotLabel(spot))}</b> <span class="hint">${esc(
+          kind ? kind.label : 'plek',
+        )}${spot.pending ? ' · wachtrij' : ''}</span></span>
+        <b>${esc(distance)}</b>${remove}
+      </li>`
+    })
+    .join('')
+
+  return `
+    <div class="section-title"><b>Plekken</b> · wc, ehbo, eten, kraam, afspraak</div>
+    <div class="card">
+      <p class="hint" style="margin-top:0">Kies het soort, tik op <b>Plaats op de kaart</b> en tik daarna op de plattegrond. De plek komt te staan waar je tikt, en de afstand rekent met dezelfde schaal en dezelfde 3 km/u als de podia.</p>
+      <div class="daychips" style="margin-top:8px">
+        ${SPOT_KINDS.map(
+          (kind) =>
+            `<button class="chip ${state.spotKind === kind.id ? 'active' : ''}" data-act="spot-kind" data-kind="${kind.id}">${kind.icon} ${kind.label}</button>`,
+        ).join('')}
+      </div>
+      <div class="spot-form">
+        <input class="field" id="spot-name" maxlength="40" placeholder="Naam (optioneel)" value="${esc(
+          state.spotName,
+        )}" />
+        <button class="btn ${state.spotMode ? 'pink' : ''}" data-act="spot-place">${
+          state.spotMode ? 'Tik nu op de kaart' : 'Plaats op de kaart'
+        }</button>
+        ${state.spotMode ? '<button class="btn ghost" data-act="spot-cancel">Annuleer</button>' : ''}
+      </div>
+      ${
+        state.spotMode
+          ? '<p class="hint" style="margin:6px 0 0">Tik op de plattegrond hierboven; daar komt de plek te staan.</p>'
+          : ''
+      }
+      ${
+        spots.length
+          ? `<div class="spot-ref">
+              <label class="hint" for="spot-ref">Afstand vanaf</label>
+              <select class="field" id="spot-ref">
+                <optgroup label="Jouw plek">
+                  ${stages
+                    .map(
+                      (stage) =>
+                        `<option value="stage:${esc(stage.id)}"${chosen === `stage:${stage.id}` ? ' selected' : ''}>${esc(
+                          stage.name,
+                        )}</option>`,
+                    )
+                    .join('')}
+                </optgroup>
+                <optgroup label="Plekken">
+                  ${spots
+                    .map(
+                      (spot) =>
+                        `<option value="spot:${esc(spot.id)}"${chosen === `spot:${spot.id}` ? ' selected' : ''}>${esc(
+                          spotLabel(spot),
+                        )}</option>`,
+                    )
+                    .join('')}
+                </optgroup>
+              </select>
+            </div>
+            <ul class="list-plain route-list spot-list">${rows}</ul>
+            <p class="hint" style="margin:6px 0 0">Afstand vanaf ${esc(ref ? ref.label : 'je plek')} · hemelsbreed op de kaart × ${mpp.toFixed(
+              2,
+            )} m per pixel, dezelfde rekenregel als de podia. Herijk je de kaart, dan schuift deze afstand mee.</p>`
+          : '<p class="hint" style="margin:8px 0 0">Nog geen plekken op de kaart.</p>'
+      }
+    </div>`
+}
+
+// De tik omzetten naar kaartpixels (de kaart is 2560 × 2560) en bewaren. Zonder
+// bereik gaat de plek de wachtrij in en staat ze meteen op de kaart.
+async function saveSpot(point) {
+  const kind = state.spotKind || 'wc'
+  const name = String(state.spotName || '').trim().slice(0, 40)
+  const id = `spot-${crypto.randomUUID()}`
+  const payload = { id, kind, name, x: Math.round(point.x), y: Math.round(point.y) }
+  state.spotMode = false
+  state.spotName = ''
+
+  const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/spots', payload)
+  if (res && res.error) {
+    if (!shouldRetry(res)) {
+      render({ keepScroll: true })
+      return toast(res.error)
+    }
+    enqueue(spotAddOp(payload))
+    return toast('Geen bereik — de plek staat in de wachtrij en op de kaart')
+  }
+  await fetchState(true)
+  render({ keepScroll: true })
+  return toast(`${spotLabel({ kind, name })} geplaatst`)
+}
+
 function plattegrondView() {
   const stages = (state.data.stages || []).slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
   const routes = (state.data.routes || []).slice().sort((a, b) => a.minutes - b.minutes)
   return `
     <div class="section-title"><b>Plattegrond 2026</b> · oefenstand</div>
     <div class="card" style="margin-top:8px">
-      <a class="map-figure" href="https://lowlands.nl/media/images/LL26_Plattegrond.original.jpg" target="_blank" rel="noopener noreferrer">
-        <img class="map-img" src="/plattegrond-2026.jpg" alt="Plattegrond van Lowlands 2026 met de podia, campings en voorzieningen" loading="lazy" />
-      </a>
+      <div class="map-wrap">
+        <a class="map-figure" href="https://lowlands.nl/media/images/LL26_Plattegrond.original.jpg" target="_blank" rel="noopener noreferrer">
+          <img class="map-img" src="/plattegrond-2026.jpg" alt="Plattegrond van Lowlands 2026 met de podia, campings en voorzieningen" loading="lazy" data-act="map-tap" />
+        </a>
+        ${spotMarkers()}
+      </div>
       <p class="hint" style="margin:8px 0 0">De officiële plattegrond van Lowlands 2026, overgenomen van <a href="https://lowlands.nl/plattegrond/" target="_blank" rel="noopener noreferrer">lowlands.nl/plattegrond</a> (geraadpleegd 6 november 2026). Tik op de kaart voor het volledige formaat. <b>Voor 2027 is er nog geen plattegrond</b> — de indeling hier geldt voor 2026 en kan volgend jaar anders zijn.</p>
     </div>
+
+    ${spotSection()}
 
     <div class="section-title"><b>${stages.length}</b> podia · 2026 als referentie</div>
     <div class="card">
@@ -1799,6 +2327,8 @@ function plattegrondView() {
       ${walkClockView()}
       ${gpxImportView()}
     </div>
+
+    ${campingDistanceView()}
 
     <div class="section-title"><b>Afstanden</b> · zelf instellen</div>
     <div class="card">
@@ -2797,13 +3327,18 @@ function walkClockView() {
 }
 
 function userById(id) {
+  // De planner belt zelf bij nieuws over de kaartverkoop; die melding hoort bij
+  // geen van beide accounts en is voor jullie allebei.
+  if (id === 'planner') return 'de planner'
   const user = (state.data.users || []).find((u) => u.id === id)
   return user ? user.name : 'Guusje'
 }
 
 function unreadNewsAlerts() {
   const me = state.data.me.id
-  return (state.data.newsAlerts || []).filter((a) => a.isNew && a.user_id !== me)
+  return (state.data.newsAlerts || []).filter(
+    (a) => a.isNew && (a.user_id === 'planner' || a.user_id !== me),
+  )
 }
 
 function byNewsDate(a, b) {
@@ -3322,6 +3857,71 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'spot-kind') {
+    state.spotKind = target.dataset.kind || 'wc'
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'spot-place') {
+    state.spotMode = !state.spotMode
+    render({ keepScroll: true })
+    const kind = spotKind(state.spotKind)
+    if (state.spotMode) toast(`Tik op de kaart waar de ${kind ? kind.label : 'plek'} staat`)
+    return
+  }
+
+  if (act === 'spot-cancel') {
+    state.spotMode = false
+    render({ keepScroll: true })
+    return
+  }
+
+  // Een tik op de kaart telt alleen in de plaatsmodus; anders opent de link naar
+  // de volledige afbeelding gewoon.
+  if (act === 'map-tap') {
+    if (!state.spotMode) return
+    event.preventDefault()
+    const map = state.data.map || {}
+    const rect = target.getBoundingClientRect()
+    if (!map.width || !rect.width || !rect.height) return toast('De kaart is nog niet geladen')
+    const x = ((event.clientX - rect.left) / rect.width) * map.width
+    const y = ((event.clientY - rect.top) / rect.height) * map.height
+    if (!insideMap(x, y)) return toast('Die tik valt buiten de kaart')
+    await saveSpot({ x, y })
+    return
+  }
+
+  if (act === 'spot-ask') {
+    state.spotConfirm = target.dataset.id || null
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'spot-remove-cancel') {
+    state.spotConfirm = null
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'spot-remove') {
+    const id = target.dataset.id || ''
+    if (!id) return
+    state.spotConfirm = null
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/spots/remove', { id })
+    if (res && res.error) {
+      if (!shouldRetry(res)) {
+        render({ keepScroll: true })
+        return toast(res.error)
+      }
+      enqueue(spotRemoveOp(id))
+      return toast('Geen bereik — de plek gaat weg zodra er verbinding is')
+    }
+    await fetchState(true)
+    render({ keepScroll: true })
+    return toast('Plek weggehaald')
+  }
+
   if (act === 'route-save') {
     const from = (document.getElementById('route-from') || {}).value || ''
     const to = (document.getElementById('route-to') || {}).value || ''
@@ -3337,6 +3937,43 @@ document.addEventListener('click', async (event) => {
     await fetchState(true)
     toast(`Afstand bewaard · ${walkMinutes(meters)} min lopen`)
     return
+  }
+
+  if (act === 'camping-save') {
+    const inputs = [...document.querySelectorAll('input[data-camping]')]
+    const changes = []
+    for (const input of inputs) {
+      const stageId = input.dataset.camping
+      const raw = String(input.value || '').trim()
+      if (!raw) continue
+      const meters = Number(raw)
+      if (!Number.isFinite(meters) || meters < 10 || meters > 3000) {
+        return toast(`${stageName(stageId)}: afstand moet tussen 10 en 3000 meter zijn`)
+      }
+      const current = campingRoute(stageId)
+      if (current && routeMeters(current) === meters) continue
+      changes.push({ from: 'camping', to: stageId, meters })
+    }
+    if (!changes.length) return toast('Niets nieuws ingevuld')
+
+    let saved = 0
+    let queued = 0
+    for (const payload of changes) {
+      const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/route', payload)
+      if (res && !res.error) {
+        saved += 1
+        continue
+      }
+      if (!shouldRetry(res)) return toast(`${stageName(payload.to)}: ${(res && res.error) || 'niet opgeslagen'}`)
+      enqueue(routeOp(payload))
+      queued += 1
+    }
+    state.routeCheck = null
+    state.scaleResult = null
+    state.positionResult = null
+    if (saved) await fetchState(true)
+    if (queued) return toast(`${saved} bewaard, ${queued} in de wachtrij tot er bereik is`)
+    return toast(saved === 1 ? 'Afstand bewaard' : `${saved} afstanden bewaard`)
   }
 
   if (act === 'tip-send') {
@@ -3433,6 +4070,14 @@ document.addEventListener('click', async (event) => {
     if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
     await fetchState(true)
     toast(important ? 'Waarschuwing verstuurd' : 'Waarschuwing ingetrokken')
+    return
+  }
+
+  if (act === 'weather-refresh') {
+    weather.at = null
+    weather.nextTry = 0
+    await loadWeather(true)
+    if (weather.error) toast(`Weer niet opgehaald (${weather.error})`)
     return
   }
 
@@ -3654,6 +4299,12 @@ document.addEventListener('input', (event) => {
     state.newsDraft[field] = event.target.value
     return
   }
+  // De naam van een plek blijft in de state staan, zodat hij niet verdwijnt
+  // zodra je op "Plaats op de kaart" tikt (dat tekent de kaart opnieuw).
+  if (event.target.id === 'spot-name') {
+    state.spotName = event.target.value
+    return
+  }
   if (event.target.id === 'note-input' && state.sheetActId) {
     state.noteDraft = { actId: state.sheetActId, text: event.target.value }
     return
@@ -3683,6 +4334,10 @@ document.addEventListener('change', (event) => {
   }
   if (event.target.id === 'art-stage') {
     state.artStage = event.target.value
+    render({ keepScroll: true })
+  }
+  if (event.target.id === 'spot-ref') {
+    state.spotRef = event.target.value
     render({ keepScroll: true })
   }
 })
@@ -3768,6 +4423,17 @@ function applyQueueToState() {
     }
     if (op.type === 'walk-remove') {
       state.data.walks = (state.data.walks || []).filter((w) => String(w.id) !== String(op.payload.id))
+    }
+    // Een plek die offline op de kaart is gezet staat er meteen, met een
+    // "wachtrij"-label; een offline verwijderde plek is meteen weg.
+    if (op.type === 'spot') {
+      const spots = state.data.spots || (state.data.spots = [])
+      if (!spots.some((s) => s.id === op.payload.id)) {
+        spots.push({ ...op.payload, created_at: op.at, pending: true })
+      }
+    }
+    if (op.type === 'spot-remove') {
+      state.data.spots = (state.data.spots || []).filter((s) => String(s.id) !== String(op.payload.id))
     }
     if (op.type === 'route') {
       const id = [op.payload.from, op.payload.to].sort().join('|')

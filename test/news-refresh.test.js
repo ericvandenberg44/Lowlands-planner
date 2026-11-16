@@ -215,3 +215,376 @@ test('officieel lowlands.nl en 3voor12 komen er allebei in, elk met eigen bronre
     htmlServer.close()
   }
 })
+
+test('de sitemap is de terugval als de updates-pagina niets meer oplevert', async () => {
+  const SITEMAP = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://lowlands.nl/updates/</loc><lastmod>2026-02-03</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/stagevacature-ll27/</loc><lastmod>2026-11-10</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/nieuwe-site-update/</loc><lastmod>2026-11-14</lastmod></url>
+</urlset>`
+
+  let pageBody = OFFICIAL_HTML
+  let sitemapHits = 0
+  const pageServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(pageBody)
+  })
+  const sitemapServer = createServer((req, res) => {
+    sitemapHits += 1
+    res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' })
+    res.end(SITEMAP)
+  })
+  await new Promise((resolve) => pageServer.listen(0, '127.0.0.1', resolve))
+  await new Promise((resolve) => sitemapServer.listen(0, '127.0.0.1', resolve))
+
+  const mf3 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-sitemap-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([
+        {
+          name: 'lowlands.nl',
+          type: 'html',
+          official: true,
+          urls: [`http://127.0.0.1:${pageServer.address().port}/updates/`],
+          sitemap: `http://127.0.0.1:${sitemapServer.address().port}/sitemap.xml`,
+        },
+      ]),
+    },
+  })
+
+  try {
+    const call3 = async (path, { method = 'GET', body } = {}) => {
+      const res = await mf3.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u3' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    const joined = await call3('/api/join', { method: 'POST', body: { code: 'biddinghuizen2027', name: 'Guusje' } })
+    assert.equal(joined.status, 200)
+
+    // Zolang de pagina kaarten oplevert, blijft de sitemap ongebruikt.
+    const first = await call3('/api/news/refresh', { method: 'POST' })
+    assert.equal(first.status, 200)
+    assert.equal(first.data.added, 1)
+    assert.equal(sitemapHits, 0, 'de sitemap wordt niet opgevraagd als de pagina werkt')
+
+    // Na een restyling levert de pagina niets meer op; dan pas de sitemap.
+    pageBody = '<html><body><h1>De site is vernieuwd</h1><p>Geen artikelkaarten meer.</p></body></html>'
+    const second = await call3('/api/news/refresh', { method: 'POST' })
+    assert.equal(second.status, 200)
+    assert.equal(sitemapHits, 1, 'nu valt hij terug op de sitemap')
+    assert.equal(second.data.added, 1, 'het nieuwe bericht komt binnen; de stagevacature was al bekend')
+
+    const news = (await call3('/api/state')).data.news
+    const fallback = news.find((n) => n.source_url === 'https://lowlands.nl/updates/nieuwe-site-update/')
+    assert.ok(fallback, 'het bericht uit de sitemap staat in de lijst')
+    assert.equal(fallback.title, 'Nieuwe site update', 'de titel komt uit de slug')
+    assert.equal(fallback.published_at, '2026-11-14', 'de echte lastmod-datum')
+    assert.equal(fallback.kind, 'nieuws', 'wat lowlands.nl plaatst is nieuws')
+    assert.equal(fallback.source_label, 'lowlands.nl, 14 november 2026')
+
+    const third = await call3('/api/news/refresh', { method: 'POST' })
+    assert.equal(third.data.added, 0)
+    assert.equal(sitemapHits, 2, 'zolang de pagina leeg blijft, blijft de sitemap de bron')
+  } finally {
+    await mf3.dispose()
+    pageServer.close()
+    sitemapServer.close()
+  }
+})
+
+test('de planner belt zelf als er nieuws over de kaartverkoop 2027 binnenkomt', async () => {
+  const saleArticle = article(
+    'Kaartverkoop Lowlands 2027 begint zaterdag 6 februari',
+    'https://festileaks.com/2027/01/kaartverkoop-lowlands-2027/',
+    'Wed, 20 Jan 2027 10:00:00 +0000',
+  )
+  const secondSale = article(
+    'Ticketinformatie Lowlands 2027: vanaf 11:00',
+    'https://festileaks.com/2027/01/ticketinformatie-lowlands-2027/',
+    'Thu, 21 Jan 2027 09:00:00 +0000',
+  )
+  const normal = article(
+    'Lowlands 2027: eerste namen onderweg',
+    'https://festileaks.com/2027/02/lowlands-2027-namen/',
+    'Mon, 01 Feb 2027 09:00:00 +0000',
+  )
+
+  let body = wrap(saleArticle)
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' })
+    res.end(body)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+
+  const mf5 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-tickets-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_FEED_URL: `http://127.0.0.1:${server.address().port}/feed/`,
+    },
+  })
+
+  try {
+    const call5 = async (path, { user = 'u1', method = 'GET', payload } = {}) => {
+      const res = await mf5.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': user },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    assert.equal((await call5('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status, 200)
+    assert.equal(
+      (await call5('/api/join', { user: 'u2', method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Guusje' } })).status,
+      200,
+    )
+
+    const first = await call5('/api/news/refresh', { method: 'POST' })
+    assert.equal(first.data.added, 1)
+    assert.equal(first.data.ticketAlerts, 1, 'de planner belt één keer')
+
+    // Guusje ziet de bel, en het bericht staat meteen bij Belangrijk.
+    const seenByGuusje = (await call5('/api/state', { user: 'u2' })).data
+    const item = seenByGuusje.news.find((n) => n.source_url === 'https://festileaks.com/2027/01/kaartverkoop-lowlands-2027/')
+    assert.ok(item, 'het bericht staat in de lijst')
+    assert.equal(item.important, 1)
+    assert.equal(item.flagged_by, 'planner')
+    assert.equal(seenByGuusje.newsAlerts.length, 1)
+    assert.equal(seenByGuusje.newsAlerts[0].user_id, 'planner', 'de bel komt van de planner, niet van Eric')
+    assert.equal(seenByGuusje.newsAlerts[0].news_id, item.id)
+    assert.equal(seenByGuusje.newsAlerts[0].isNew, true)
+
+    // Eric ziet dezelfde bel: hij is van de planner, niet van zijn maatje.
+    const seenByEric = (await call5('/api/state')).data
+    assert.equal(seenByEric.newsAlerts.length, 1)
+    assert.equal(seenByEric.newsAlerts[0].isNew, true)
+
+    // Nog eens verversen levert geen tweede bel op.
+    const again = await call5('/api/news/refresh', { method: 'POST' })
+    assert.equal(again.data.added, 0)
+    assert.equal(again.data.ticketAlerts, 0)
+
+    // Een tweede bericht over de verkoop wordt belangrijk, maar belt niet opnieuw.
+    body = wrap(secondSale)
+    const second = await call5('/api/news/refresh', { method: 'POST' })
+    assert.equal(second.data.added, 1)
+    assert.equal(second.data.ticketAlerts, 0, 'één bel per onderwerp')
+    const after = (await call5('/api/state')).data
+    assert.equal(after.news.filter((n) => n.important).length, 2)
+    assert.equal(after.newsAlerts.length, 1)
+
+    // Gewoon nieuws wordt niet belangrijk en belt niet.
+    body = wrap(normal)
+    const third = await call5('/api/news/refresh', { method: 'POST' })
+    assert.equal(third.data.added, 1)
+    const finalState = (await call5('/api/state')).data
+    const normalItem = finalState.news.find((n) => n.title === 'Lowlands 2027: eerste namen onderweg')
+    assert.equal(normalItem.important, 0)
+    assert.equal(finalState.newsAlerts.length, 1)
+  } finally {
+    await mf5.dispose()
+    server.close()
+  }
+})
+
+test('een 2027-event op Ticketmaster komt binnen als belangrijk bericht met de bel', async () => {
+  const event2027 = {
+    title: 'Lowlands 2027 - Festivalticket',
+    url: 'https://www.ticketmaster.nl/event/lowlands-2027-festivalticket-tickets/1783000001',
+    dates: { startDate: '2027-08-20T10:00:00Z', onsaleDate: '2027-02-06T10:00:00Z' },
+    venue: { name: 'Evenemententerrein Walibi Holland', city: 'Biddinghuizen' },
+  }
+  const event2026 = {
+    title: 'Lowlands 2026 - Festivalticket',
+    url: 'https://www.ticketmaster.nl/event/lowlands-2026-festivalticket-tickets/1783000002',
+    dates: { startDate: '2026-08-21T10:00:00Z' },
+    venue: { name: 'Evenemententerrein Walibi Holland', city: 'Biddinghuizen' },
+  }
+  let body = JSON.stringify({ total: 1, events: [event2027] })
+
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(body)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${server.address().port}/api/search/events/artist/877267`
+
+  const mf6 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-ticketmaster-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([{ name: 'Ticketmaster', type: 'ticketmaster', urls: [url] }]),
+    },
+  })
+
+  try {
+    const call6 = async (path, { user = 'u1', method = 'GET', payload } = {}) => {
+      const res = await mf6.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': user },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    assert.equal((await call6('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status, 200)
+    assert.equal(
+      (await call6('/api/join', { user: 'u2', method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Guusje' } })).status,
+      200,
+    )
+
+    const first = await call6('/api/news/refresh', { method: 'POST' })
+    assert.equal(first.data.added, 1)
+    assert.equal(first.data.ticketAlerts, 1, 'de planner belt bij het eerste 2027-event')
+    assert.deepEqual(first.data.sources, [{ name: 'Ticketmaster', found: 1 }])
+
+    const state2 = (await call6('/api/state', { user: 'u2' })).data
+    const item = state2.news.find((n) => n.source_url === event2027.url)
+    assert.ok(item, 'het event staat in de nieuwslijst')
+    assert.equal(item.title, 'Lowlands 2027 - Festivalticket')
+    assert.equal(item.important, 1)
+    assert.equal(item.flagged_by, 'planner')
+    assert.equal(item.kind, 'gerucht', 'een Ticketmaster-event is nog niet bevestigd door lowlands.nl')
+    assert.match(item.source_label, /^Ticketmaster, /)
+    assert.match(item.summary, /20 augustus 2027/)
+    assert.match(item.summary, /6 februari 2027/)
+    assert.equal(state2.newsAlerts.length, 1)
+    assert.equal(state2.newsAlerts[0].user_id, 'planner')
+    assert.equal(state2.newsAlerts[0].news_id, item.id)
+
+    // Nog eens verversen: hetzelfde event levert niets nieuws en geen tweede bel.
+    const again = await call6('/api/news/refresh', { method: 'POST' })
+    assert.equal(again.data.added, 0)
+    assert.equal(again.data.ticketAlerts, 0)
+
+    // Alleen een event van de vorige editie: geen bericht, geen bel.
+    body = JSON.stringify({ total: 1, events: [event2026] })
+    const old = await call6('/api/news/refresh', { method: 'POST' })
+    assert.equal(old.data.added, 0)
+    assert.equal(old.data.ticketAlerts, 0)
+    assert.deepEqual(old.data.sources, [{ name: 'Ticketmaster', found: 0 }])
+    assert.equal((await call6('/api/state', { user: 'u2' })).data.newsAlerts.length, 1)
+  } finally {
+    await mf6.dispose()
+    server.close()
+  }
+})
+
+// Een officieel bericht van lowlands.nl waarin de verkoopdatum staat.
+const SALE_HTML = `<div><a href="/updates/ticketverkoop-ll27/" class="article-item"><div class="tag-label article-item__tag"><span>2 dagen geleden</span></div><div class="article-item__inner"><h2 class="heading-2 article-item__title">Ticketverkoop Lowlands 2027</h2><div class="rich-text article-item__introduction"><p>De kaartverkoop voor Lowlands 2027 begint zaterdag 6 februari om 11:00 via Ticketmaster.</p></div></div></a></div>`
+
+test('de kaartverkoopkaart gaat vanzelf op bevestigd als lowlands.nl de datum meldt', async () => {
+  const officialServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(SALE_HTML)
+  })
+  await new Promise((resolve) => officialServer.listen(0, '127.0.0.1', resolve))
+  const officialUrl = `http://127.0.0.1:${officialServer.address().port}/updates/`
+
+  const mf7 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'sale-news-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([{ name: 'lowlands.nl', type: 'html', official: true, urls: [officialUrl] }]),
+    },
+  })
+
+  try {
+    const call7 = async (path, { user = 'u1', method = 'GET', payload } = {}) => {
+      const res = await mf7.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': user },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+    assert.equal((await call7('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status, 200)
+
+    const before = (await call7('/api/state')).data
+    assert.equal(before.sale, null, 'zonder officieel bericht nog geen bevestigde datum')
+
+    const res = await call7('/api/news/refresh', { method: 'POST' })
+    assert.equal(res.data.added, 1)
+    assert.equal(res.data.error, null)
+
+    const after = (await call7('/api/state')).data
+    assert.ok(after.sale, 'de staat bevat nu de officiële verkoopdatum')
+    assert.equal(after.sale.date, '2027-02-06')
+    assert.equal(after.sale.time, '11:00')
+    assert.equal(after.sale.title, 'Ticketverkoop Lowlands 2027')
+    assert.match(after.sale.link, /lowlands\.nl\/updates\/ticketverkoop-ll27/)
+    assert.match(after.sale.sourceLabel, /^lowlands\.nl, /)
+    assert.ok(after.news.some((n) => n.title === 'Ticketverkoop Lowlands 2027'), 'het bericht staat in de lijst')
+  } finally {
+    await mf7.dispose()
+    officialServer.close()
+  }
+})
+
+test('zonder bericht over de verkoop blijft de kaart eerlijk op verwachting', async () => {
+  const officialServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(OFFICIAL_HTML)
+  })
+  await new Promise((resolve) => officialServer.listen(0, '127.0.0.1', resolve))
+  const officialUrl = `http://127.0.0.1:${officialServer.address().port}/updates/`
+
+  const mf8 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'sale-none-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([{ name: 'lowlands.nl', type: 'html', official: true, urls: [officialUrl] }]),
+    },
+  })
+
+  try {
+    const call8 = async (path, { method = 'GET', payload } = {}) => {
+      const res = await mf8.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u1' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+    assert.equal((await call8('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status, 200)
+    const res = await call8('/api/news/refresh', { method: 'POST' })
+    assert.equal(res.data.added, 1)
+    const state = (await call8('/api/state')).data
+    assert.equal(state.sale, null, 'een stagevacature bevestigt geen verkoopdatum')
+  } finally {
+    await mf8.dispose()
+    officialServer.close()
+  }
+})

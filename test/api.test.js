@@ -779,3 +779,88 @@ test('de tent is één gedeeld punt, met de nauwkeurigheid erbij', async () => {
   assert.equal(cleared.status, 200)
   assert.equal((await state('u1')).tent, null, 'wissen kan ook')
 })
+
+test('plekken op de kaart: gedeeld, met de schaal van de podia', async () => {
+  const before = await state('u1')
+  assert.deepEqual(before.spots, [], 'nog geen plekken op de kaart')
+  assert.equal(before.map.width, 2560)
+  assert.equal(before.map.height, 2560)
+  // De schaal is de ijkmaat van de kaart (0,4181 m per pixel) maal de herijking;
+  // een eerdere test in dit bestand heeft de kaart al herijkt.
+  const scale = Number(before.map.scale) || 1
+  assert.ok(
+    Math.abs(before.map.metersPerPixel - 0.4181 * scale) < 0.001,
+    'meters per pixel volgt dezelfde schaal als de podia',
+  )
+  assert.equal(before.map.stages.alpha.x, 2068, 'de podia staan in kaartpixels, net als de plekken')
+  assert.equal(before.map.stages.adonis, undefined, 'Adonis staat niet op de kaart')
+
+  const added = await call('/api/spots', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'spot-wc-bij-alpha', kind: 'wc', name: 'WC bij Alpha', x: 2010, y: 1150 },
+  })
+  assert.equal(added.status, 200)
+  assert.equal(added.data.spot.kind, 'wc')
+  assert.equal(added.data.spot.x, 2010)
+
+  // Guusje ziet dezelfde plek: de kaart is van jullie samen.
+  const seen = await state('u2')
+  assert.equal(seen.spots.length, 1)
+  assert.equal(seen.spots[0].name, 'WC bij Alpha')
+
+  // Zonder naam krijgt de plek het soort als naam; er wordt niets verzonnen.
+  const unnamed = await call('/api/spots', { user: 'u2', method: 'POST', body: { kind: 'ehbo', x: 900, y: 900 } })
+  assert.equal(unnamed.status, 200)
+  assert.equal(unnamed.data.spot.name, 'EHBO')
+
+  // Onbekend soort of buiten de kaart: niets bewaren.
+  const badKind = await call('/api/spots', { user: 'u2', method: 'POST', body: { kind: 'bier', x: 900, y: 900 } })
+  assert.equal(badKind.status, 400)
+  const outside = await call('/api/spots', { user: 'u2', method: 'POST', body: { kind: 'wc', x: 5000, y: 900 } })
+  assert.equal(outside.status, 400)
+  assert.equal((await state('u1')).spots.length, 2, 'de mislukte pogingen hebben niets toegevoegd')
+
+  // Dezelfde tik nog eens (bijvoorbeeld uit de wachtrij) maakt geen tweede plek.
+  const again = await call('/api/spots', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'spot-wc-bij-alpha', kind: 'wc', x: 2010, y: 1150 },
+  })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.duplicate, true)
+  assert.equal((await state('u1')).spots.length, 2)
+
+  // Weghalen mag allebei: het is gedeelde kaart.
+  const removed = await call('/api/spots/remove', { user: 'u2', method: 'POST', body: { id: added.data.spot.id } })
+  assert.equal(removed.status, 200)
+  const after = await state('u1')
+  assert.equal(after.spots.length, 1)
+  assert.equal(after.spots[0].kind, 'ehbo')
+
+  const unknown = await call('/api/spots/remove', { user: 'u2', method: 'POST', body: { id: 'spot-bestaat-niet' } })
+  assert.equal(unknown.status, 404)
+})
+
+test('een bericht over een editie die al geweest is blijft buiten de nieuwslijst', async () => {
+  const review = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    body: {
+      title: 'Bezeten Dijon is de grootste perfectionist van Lowlands',
+      summary: 'Zondagavond in de Heineken, met een unieke sound.',
+      publishedAt: '2026-08-24',
+    },
+  })
+  assert.equal(review.status, 200)
+  const news2027 = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    body: { title: 'Lowlands breidt het terrein uit', summary: 'Meer ruimte bij de Alpha.', publishedAt: '2026-11-10' },
+  })
+  assert.equal(news2027.status, 200)
+
+  const news = (await state('u1')).news
+  assert.ok(!news.some((n) => n.title.startsWith('Bezeten Dijon')), 'de recensie over 2026 valt buiten de planning')
+  assert.ok(news.some((n) => n.title === 'Lowlands breidt het terrein uit'), 'het nieuws zonder jaartal blijft staan')
+})
