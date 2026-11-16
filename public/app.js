@@ -18,6 +18,7 @@ import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
+import { icsFilename, saleIcs } from './ics.js'
 import {
   EXPECTED_SALE,
   OFFICIAL_TICKETS_URL,
@@ -670,6 +671,16 @@ function ticketCard() {
         `${countdownText(parts)} ${status.countdown}`,
       )}">${countdownBlocks(parts, status)}</div>`
     : '<p class="hint" style="margin:0">De tijd noemt lowlands.nl nog niet; zonder tijd geen aftelklok.</p>'
+  // Alleen bij een bevestigde datum: een agenda-afspraak op een schatting zou
+  // een alarm laten afgaan voor een moment dat niemand heeft aangekondigd.
+  const agenda = official
+    ? `<p style="margin:12px 0 0"><button class="btn ghost" data-act="ticket-ics">📅 Zet de verkoop in je agenda</button></p>
+      <p class="hint" style="margin:6px 0 0">${
+        official.time
+          ? 'Met een alarm 1 uur en 10 minuten vooraf, ook als de app dicht is.'
+          : 'De hele dag, zonder alarm: lowlands.nl noemt geen tijd.'
+      }</p>`
+    : ''
   return `<div class="card ticket-card" style="margin-top:12px">
     <div class="ticket-top">
       <span class="label" style="margin-top:0">Kaartverkoop ${TICKET_EDITION_YEAR}</span>
@@ -679,6 +690,7 @@ function ticketCard() {
       target.seller,
     )} · ${esc(status.day)}</span></p>
     ${clock}
+    ${agenda}
     <p class="hint" style="margin:10px 0 0">${
       status.confirmed
         ? source
@@ -3457,6 +3469,19 @@ async function systemNotification(title, body, actId) {
   }
 }
 
+// Een bestand aanbieden als download. De blob-URL gaat pas later vrij: Safari
+// heeft hem op het moment van de klik nog nodig.
+function downloadText(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 let toastTimer
 function toast(message) {
   const el = document.getElementById('toast')
@@ -4087,6 +4112,25 @@ document.addEventListener('click', async (event) => {
     await loadWeather(true)
     if (weather.error) toast(`Weer niet opgehaald (${weather.error})`)
     return
+  }
+
+  if (act === 'ticket-ics') {
+    const official = officialSale()
+    // De bron gaat mee de afspraak in, zodat je later nog weet waar de datum
+    // vandaan kwam.
+    const ics = official
+      ? saleIcs({
+          date: official.date,
+          time: official.time,
+          url: (official.source && official.source.link) || '',
+          source: official.source && official.source.label ? `Bron: ${official.source.label}.` : '',
+        })
+      : ''
+    if (!ics) return toast('Geen bevestigde datum om in de agenda te zetten')
+    downloadText(icsFilename(official.date), ics, 'text/calendar;charset=utf-8')
+    return toast(
+      official.time ? 'In je agenda gezet — alarm 1 uur en 10 minuten vooraf' : 'De verkoopdag staat in je agenda',
+    )
   }
 
   if (act === 'news-refresh') {
