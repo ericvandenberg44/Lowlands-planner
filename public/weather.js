@@ -97,28 +97,31 @@ function number(value) {
 export const SHOWER_CHANCE = 30
 
 // Op welke uren wordt er regen verwacht? Uit de uurlijkse kansen van de
-// weerdienst zelf: aaneengesloten uren boven de grens worden één tijdvak, en
-// `peak` is de hoogste kans daarin. Een droog uur ertussen maakt er twee — de
-// app verzint geen doorlopende bui waar de cijfers een gaatje laten.
+// weerdienst zelf, in de volgorde waarin die ze geeft: aaneengesloten uren vanaf
+// de grens worden één tijdvak, met de hoogste kans erbij. Een droog of
+// ontbrekend uur ertussen maakt er twee — de app verzint geen doorlopende bui
+// waar de cijfers een gaatje laten.
 export function rainWindows(hourly, date, chance = SHOWER_CHANCE) {
-  const times = Array.isArray(hourly && hourly.time) ? hourly.time : []
-  const values = Array.isArray(hourly && hourly.precipitation_probability) ? hourly.precipitation_probability : []
-  const windows = []
-  for (let hour = 0; hour < 24; hour += 1) {
-    const at = times.indexOf(`${String(date || '')}T${String(hour).padStart(2, '0')}:00`)
-    if (at === -1) continue
-    const value = number(values[at])
-    if (value === null || value < chance) continue
-    const last = windows[windows.length - 1]
-    if (last && last.end === hour) {
-      last.end = hour + 1
-      last.peak = Math.max(last.peak, value)
-    } else {
-      windows.push({ from: hour, end: hour + 1, peak: value })
-    }
-  }
+  const times = Array.isArray(hourly?.time) ? hourly.time : []
+  const values = Array.isArray(hourly?.precipitation_probability) ? hourly.precipitation_probability : []
   const clock = (hour) => `${String(hour % 24).padStart(2, '0')}:00`
-  return windows.map((window) => ({ from: clock(window.from), to: clock(window.end), peak: Math.round(window.peak) }))
+  const windows = []
+  let last = null
+  for (let index = 0; index < times.length; index += 1) {
+    const stamp = String(times[index])
+    if (!stamp.startsWith(`${date}T`)) continue
+    const value = number(values[index])
+    if (value === null || value < chance) continue
+    const hour = Number(stamp.slice(11, 13))
+    if (last && last.to === clock(hour)) {
+      last.to = clock(hour + 1)
+      last.peak = Math.max(last.peak, Math.round(value))
+      continue
+    }
+    last = { from: clock(hour), to: clock(hour + 1), peak: Math.round(value) }
+    windows.push(last)
+  }
+  return windows
 }
 
 // De momenten waarop je op het terrein bent: aankomst in de ochtend, de hete
