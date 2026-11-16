@@ -164,7 +164,7 @@ Dat draait **49 tests** uit vier bestanden:
 - `program.test.js` — het inlezen van de programmering (CSV en JSON), het herkennen van nieuwe, gewijzigde en geschrapte acts, en de categorienormalisatie.
 - `artist-info.test.js` — de vorm van `public/artist-info.json`: alleen acts uit de oefenstand, en per blok een bron met de juiste vorm (Wikipedia-link, YouTube-id van 11 tekens, Spotify-id van 22 tekens).
 - `api.test.js` — de volledige API in workerd via Miniflare, met twee gesimuleerde accounts: inloggen met de huiscode, beoordelen, notities, keuzes, afstanden, importeren, wijzigingen, per-account gelezen-status, CSRF en de export.
-- `icons.test.js` — bewaakt dat de PNG-iconen gerenderd zijn uit de huidige `public/logo.svg`, via de sha256 die `scripts/make-icons.mjs` in `scripts/icons.manifest.json` vastlegt, en dat elk icoon de maat heeft die het manifest belooft. Pas je het logo aan, dan faalt deze test tot je `npm run icons` draait en de nieuwe PNG's meecommit.
+- `icons.test.js` — bewaakt dat de PNG-iconen gerenderd zijn uit de huidige `public/logo.svg`, via de sha256 die `scripts/make-icons.mjs` in `scripts/icons.manifest.json` vastlegt, en dat elk icoon de maat heeft die het manifest belooft. Pas je het logo aan, dan faalt deze test tot je `npm run icons` draait en de nieuwe PNG's meecommit. Dat script gebruikt `sharp`, dat als devDependency in `package.json` staat en dus met `npm ci` meekomt.
 
 De tests bouwen de Worker zelf met esbuild (`test/build-test-worker.mjs`) en draaien hem in een echte workerd, dus ze testen dezelfde code die naar productie gaat. De workflow in `.github/workflows/tests.yml` draait `npm test` bij elke push en pull request op Node 22.
 
