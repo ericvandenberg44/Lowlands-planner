@@ -574,3 +574,54 @@ test('de back-up bevat tips en soorten', async () => {
   // Geïmporteerde acts zonder soort in de bron blijven eerlijk onbekend.
   assert.ok(dump.data.acts.some((a) => a.kind === 'onbekend'), 'een act zonder bron voor het soort blijft onbekend')
 })
+
+test('de positie van één podium herijkt met de metingen van dat podium', async () => {
+  const few = await call('/api/routes/position', { user: 'u1', method: 'POST', body: { stage: 'juliet' } })
+  assert.equal(few.status, 400, 'zonder metingen valt er niets te bepalen')
+  assert.match(few.data.error, /drie/)
+
+  const before = await state('u1')
+  const partners = ['alpha', 'xray', 'juliet', 'india']
+  const mapBefore = new Map(before.routes.filter((r) => r.source === 'kaart').map((r) => [r.id, r.meters]))
+  const unrelated = before.routes.find((r) => r.id === 'bravo|india').meters
+
+  // Vier metingen die alle vier 20% langer zijn dan de kaart: het podium hoort
+  // op te schuiven en de gemiddelde afwijking hoort te zakken.
+  for (const partner of partners) {
+    const id = [partner, 'heineken'].sort().join('|')
+    const current = before.routes.find((r) => r.id === id)
+    assert.ok(current, id + ' staat op de kaart')
+    const saved = await call('/api/route', {
+      user: 'u1',
+      method: 'POST',
+      body: { from: partner, to: 'heineken', meters: Math.round(current.meters * 1.2) },
+    })
+    assert.equal(saved.status, 200)
+  }
+
+  const moved = await call('/api/routes/position', { user: 'u1', method: 'POST', body: { stage: 'heineken' } })
+  assert.equal(moved.status, 200)
+  assert.equal(moved.data.stage, 'heineken')
+  assert.equal(moved.data.changed, true, 'de positie verschuift echt')
+  assert.ok(moved.data.movedMeters > 10, 'verschoven: ' + moved.data.movedMeters + ' m')
+  assert.equal(moved.data.used, 4)
+  assert.equal(moved.data.excluded.length, 0, 'vier metingen die hetzelfde zeggen')
+  assert.ok(
+    moved.data.meanAbsAfter < moved.data.meanAbsBefore,
+    `gemiddelde afwijking ${moved.data.meanAbsBefore}% → ${moved.data.meanAbsAfter}%`,
+  )
+  assert.ok(moved.data.pairs.every((p) => p.mapAfter !== p.mapBefore), 'elke afstand van dit podium is opnieuw berekend')
+
+  const after = await state('u1')
+  const changedRows = after.routes.filter((r) => r.source === 'kaart' && r.id.split('|').includes('heineken'))
+  assert.ok(
+    changedRows.some((r) => mapBefore.get(r.id) !== r.meters),
+    'de kaartafstanden van dit podium zijn bijgewerkt',
+  )
+  assert.equal(after.routes.find((r) => r.id === 'bravo|india').meters, unrelated, 'andere overstappen blijven staan')
+
+  // Dezelfde metingen nog eens: dan staat het podium al goed.
+  const again = await call('/api/routes/position', { user: 'u1', method: 'POST', body: { stage: 'heineken' } })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.changed, false, 'twee keer herijken verschuift niets meer')
+})

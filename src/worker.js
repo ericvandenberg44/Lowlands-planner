@@ -5,6 +5,7 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
 import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
+import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
@@ -292,6 +293,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/route' && request.method === 'POST') return await setRoute(env, user, await body(request))
     if (path === '/api/routes/check' && request.method === 'GET') return await checkRoutes(env, user)
     if (path === '/api/routes/calibrate' && request.method === 'POST') return await calibrateRoutes(env, user)
+    if (path === '/api/routes/position' && request.method === 'POST') return await calibratePosition(env, user, await body(request))
     if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
@@ -531,8 +533,9 @@ async function checkRoutes(env, user) {
 
   const rows = await env.DB.prepare('SELECT * FROM routes').all()
   const scale = Number(await setting(env, 'map_scale')) || 1
+  const positions = positionsWith(await mapOffsets(env))
   const map = new Map(
-    SEED_ROUTES.map(([id, from, to, meters]) => [id, { from, to, meters: Math.round(meters * scale) }]),
+    SEED_ROUTES.map(([id, from, to]) => [id, { from, to, meters: mapMetersFor(positions, scale, from, to) }]),
   )
   const out = (rows.results || [])
     .filter((r) => map.has(r.id) && r.meters != null && r.source !== 'kaart')
@@ -606,6 +609,7 @@ async function calibrateRoutes(env, user) {
   }
 
   const oldScale = Number(await setting(env, 'map_scale')) || 1
+  const positions = positionsWith(await mapOffsets(env))
   const pct = (userMeters, mapMeters) => (mapMeters ? Math.round(((userMeters - mapMeters) / mapMeters) * 100) : 0)
   const pairs = used.map((r) => {
     const s = seed.get(r.id)
@@ -628,7 +632,7 @@ async function calibrateRoutes(env, user) {
   const statements = (rows.results || [])
     .filter((r) => r.source === 'kaart' && seed.has(r.id) && r.meters != null)
     .map((r) => {
-      const meters = Math.round(seed.get(r.id).meters * scale)
+      const meters = mapMetersFor(positions, scale, seed.get(r.id).from, seed.get(r.id).to)
       return env.DB.prepare('UPDATE routes SET meters = ?, minutes = ? WHERE id = ?').bind(
         meters,
         Math.max(1, Math.round(meters / 50)),
@@ -657,6 +661,128 @@ async function calibrateRoutes(env, user) {
         mapMeters: Math.round(s.meters * scale),
       }
     }),
+    updated: statements.length,
+    pairs: pairs.sort((a, b) => Math.abs(b.pctAfter) - Math.abs(a.pctAfter)),
+    meanAbsBefore: meanAbs('pctBefore'),
+    meanAbsAfter: meanAbs('pctAfter'),
+    maxAbsBefore: maxAbs('pctBefore'),
+    maxAbsAfter: maxAbs('pctAfter'),
+  })
+}
+
+// Herijkt de positie van één podium met de metingen van dat podium tegen de
+// andere. De schaal blijft staan; alleen dit podium schuift, en niet verder dan
+// de kaart toelaat.
+async function calibratePosition(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const stage = String(data.stage || '')
+  if (!BASE_POSITIONS.has(stage)) return json({ error: 'Onbekend podium' }, 404)
+
+  const rows = await env.DB.prepare('SELECT * FROM routes').all()
+  const scale = Number(await setting(env, 'map_scale')) || 1
+  const offsets = await mapOffsets(env)
+  const positions = positionsWith(offsets)
+  const current = positions.get(stage)
+
+  const measured = (rows.results || []).filter((r) => {
+    if (r.meters == null || r.source === 'kaart') return false
+    const [a, b] = String(r.id).split('|')
+    return (a === stage || b === stage) && BASE_POSITIONS.has(a) && BASE_POSITIONS.has(b)
+  })
+  if (measured.length < 3) {
+    return json({ error: 'Er zijn minstens drie eigen metingen vanaf dit podium nodig' }, 400)
+  }
+
+  // De metingen zijn echte meters; de meetkunde staat in kaartmeters.
+  const targets = measured.map((r) => {
+    const [a, b] = String(r.id).split('|')
+    const other = a === stage ? b : a
+    const pos = positions.get(other)
+    return { row: r, other, x: pos.x, y: pos.y, distance: Number(r.meters) / scale, meters: Number(r.meters) }
+  })
+
+  const fit = (list) => solvePosition(current, list.map((t) => ({ x: t.x, y: t.y, distance: t.distance })))
+  const residual = (position, t) => Math.hypot(position.x - t.x, position.y - t.y) - t.distance
+  const tolerance = (t) => Math.max(0.4 * t.distance, 50 / scale)
+
+  let position = fit(targets)
+  if (!position) return json({ error: 'De metingen zijn te onvolledig om een positie te bepalen' }, 400)
+
+  // Zelfde bescherming als bij de schaal: één typefout mag de rest niet
+  // meeslepen, en wat overblijft moet nog steeds drie metingen zijn.
+  const kept = targets.filter((t) => Math.abs(residual(position, t)) <= tolerance(t))
+  let used = targets
+  let excluded = []
+  if (kept.length >= 3 && kept.length < targets.length) {
+    const refit = fit(kept)
+    if (refit) {
+      position = refit
+      used = kept
+      excluded = targets.filter((t) => !kept.includes(t))
+    }
+  }
+
+  const moved = Math.hypot(position.x - current.x, position.y - current.y)
+  if (!(moved <= 250)) {
+    return json({ error: 'De metingen wijzen te ver buiten de kaart om dit podium te verplaatsen' }, 400)
+  }
+
+  const pct = (userMeters, mapMeters) => (mapMeters ? Math.round(((userMeters - mapMeters) / mapMeters) * 100) : 0)
+  const pairs = used.map((t) => {
+    const mapBefore = Math.round(Math.hypot(current.x - t.x, current.y - t.y) * scale)
+    const mapAfter = Math.round(Math.hypot(position.x - t.x, position.y - t.y) * scale)
+    return {
+      id: t.row.id,
+      from: stage,
+      to: t.other,
+      userMeters: t.meters,
+      mapBefore,
+      mapAfter,
+      pctBefore: pct(t.meters, mapBefore),
+      pctAfter: pct(t.meters, mapAfter),
+    }
+  })
+
+  const base = BASE_POSITIONS.get(stage)
+  const nextOffsets = {
+    ...offsets,
+    [stage]: [Math.round((position.x - base.x) * 100) / 100, Math.round((position.y - base.y) * 100) / 100],
+  }
+  await setSetting(env, 'map_positions', JSON.stringify(nextOffsets))
+
+  // Alle kaartafstanden die dit podium raken opnieuw doorrekenen; de rest blijft.
+  const nextPositions = positionsWith(nextOffsets)
+  const statements = (rows.results || [])
+    .filter((r) => r.source === 'kaart' && String(r.id).split('|').includes(stage))
+    .map((r) => {
+      const [a, b] = String(r.id).split('|')
+      const meters = mapMetersFor(nextPositions, scale, a, b)
+      return env.DB.prepare('UPDATE routes SET meters = ?, minutes = ? WHERE id = ?').bind(
+        meters,
+        Math.max(1, Math.round(meters / 50)),
+        r.id,
+      )
+    })
+  for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+
+  const meanAbs = (key) => Math.round(pairs.reduce((sum, p) => sum + Math.abs(p[key]), 0) / pairs.length)
+  const maxAbs = (key) => pairs.reduce((max, p) => Math.max(max, Math.abs(p[key])), 0)
+
+  return json({
+    ok: true,
+    stage,
+    movedMeters: Math.round(moved),
+    changed: moved >= 1,
+    used: used.length,
+    excluded: excluded.map((t) => ({
+      id: t.row.id,
+      from: stage,
+      to: t.other,
+      userMeters: t.meters,
+      mapMeters: Math.round(Math.hypot(position.x - t.x, position.y - t.y) * scale),
+    })),
     updated: statements.length,
     pairs: pairs.sort((a, b) => Math.abs(b.pctAfter) - Math.abs(a.pctAfter)),
     meanAbsBefore: meanAbs('pctBefore'),
@@ -987,6 +1113,25 @@ async function activeEdition(env) {
 async function resolveEdition(env, value) {
   const id = String(value || '')
   return EDITIONS[id] ? id : await activeEdition(env)
+}
+
+// Verschoven podia die de app heeft opgeslagen (settings-sleutel map_positions).
+async function mapOffsets(env) {
+  try {
+    const parsed = JSON.parse((await setting(env, 'map_positions')) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+// Kaartafstand uit de posities, met de seed als terugval voor overstappen die
+// niet op de kaart staan (zoals die van en naar Adonis).
+function mapMetersFor(positions, scale, from, to) {
+  const distance = distanceBetween(positions, from, to)
+  if (distance != null) return Math.round(distance * scale)
+  const seed = seedMeters(from, to)
+  return seed == null ? null : Math.round(seed * scale)
 }
 
 async function setting(env, key) {

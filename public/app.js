@@ -116,6 +116,7 @@ const state = {
   artStatus: 'bevestigd',
   routeCheck: null,
   scaleResult: null,
+  positionResult: null,
   prev: null,
   schemaFilter: 'alles',
   scrollToNow: false,
@@ -1558,6 +1559,7 @@ function plattegrondView() {
         <button class="btn ghost" data-act="route-calibrate">Herijk met mijn afstanden</button>
       </div>
       ${routeCheckView()}
+      ${routePositionView()}
       ${routeScaleView()}
     </div>
   `
@@ -1568,6 +1570,7 @@ function routeCheckView() {
   if (!rows) return ''
   if (!rows.length) return '<p class="hint">Nog niets te vergelijken: vul eerst zelf een afstand in.</p>'
   const big = rows.filter((r) => Math.abs(r.pct) >= 25)
+  const target = worstStage(rows)
   return `<p class="hint">${rows.length} ${rows.length === 1 ? 'overstap' : 'overstappen'} vergeleken · ${
     big.length ? `${big.length} met een groot verschil` : 'alles binnen 25%'
   }</p>
@@ -1577,6 +1580,57 @@ function routeCheckView() {
           `<li><span>${esc(stageName(r.from))} ↔ ${esc(stageName(r.to))}</span><b>jij ${r.userMeters} m · kaart ${r.mapMeters} m (${r.pct > 0 ? '+' : ''}${r.pct}%)</b>${
             Math.abs(r.pct) >= 25 ? ' <span class="tag">groot verschil</span>' : ''
           }</li>`,
+      )
+      .join('')}</ul>${
+      target
+        ? `<p class="hint">${target.count} van deze afwijkingen gaan over ${esc(
+            stageName(target.stage),
+          )}. Dan staat dat podium waarschijnlijk op de verkeerde plek op de kaart; het verschuiven daarvan helpt meer dan de schaal.</p>
+          <button class="btn ghost" style="width:100%;margin-top:6px" data-act="route-position" data-stage="${esc(
+            target.stage,
+          )}">Herijk de positie van ${esc(stageName(target.stage))}</button>`
+        : ''
+    }`
+}
+
+// Welk podium komt het vaakst terug in de grote afwijkingen? Dat is de kandidaat
+// om te verschuiven, en met minder dan drie metingen valt er niets te bepalen.
+function worstStage(rows) {
+  const counts = new Map()
+  for (const row of rows) {
+    if (Math.abs(row.pct) < 25) continue
+    for (const stage of [row.from, row.to]) counts.set(stage, (counts.get(stage) || 0) + 1)
+  }
+  let best = null
+  for (const [stage, count] of counts) {
+    if (count >= 3 && (!best || count > best.count)) best = { stage, count }
+  }
+  return best
+}
+
+function routePositionView() {
+  const result = state.positionResult
+  if (!result) return ''
+  const excluded = result.excluded || []
+  const name = stageName(result.stage)
+  const lead =
+    result.changed === false
+      ? `${esc(name)} stond al op de juiste plek: met deze metingen schuift er niets.`
+      : `Positie van ${esc(name)} herijkt: ${result.movedMeters} m verschoven op de kaart · gemiddelde afwijking ${result.meanAbsBefore}% → <b>${result.meanAbsAfter}%</b>, grootste ${result.maxAbsBefore}% → ${result.maxAbsAfter}%. ${result.updated} kaartafstanden van en naar ${esc(
+          name,
+        )} opnieuw doorgerekend; de andere podia en je eigen meters bleven staan.`
+  return `<p class="hint">${lead}</p>
+    ${
+      excluded.length
+        ? `<p class="hint">Buiten beschouwing gelaten: ${excluded
+            .map((e) => `${esc(stageName(e.from))} ↔ ${esc(stageName(e.to))} (jij ${e.userMeters} m, kaart ${e.mapMeters} m)`)
+            .join('; ')}. Zo'n uitschieter zou het podium de verkeerde kant op duwen.</p>`
+        : ''
+    }
+    <ul class="list-plain route-list">${result.pairs
+      .map(
+        (p) =>
+          `<li><span>${esc(stageName(p.from))} ↔ ${esc(stageName(p.to))}</span><b>jij ${p.userMeters} m · kaart ${p.mapBefore} → ${p.mapAfter} m (${p.pctAfter > 0 ? '+' : ''}${p.pctAfter}%)</b></li>`,
       )
       .join('')}</ul>`
 }
@@ -2462,10 +2516,23 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'route-position') {
+    const stage = target.dataset.stage
+    const res = await post('/api/routes/position', { stage })
+    if (!res || res.error) return toast(res && res.error ? res.error : 'Positie herijken mislukt')
+    state.positionResult = res
+    state.routeCheck = null
+    state.scaleResult = null
+    await fetchState(true)
+    toast(res.changed === false ? `${stageName(stage)} stond al goed` : `Positie van ${stageName(stage)} herijkt`)
+    return
+  }
+
   if (act === 'route-calibrate') {
     const res = await post('/api/routes/calibrate', {})
     if (!res || res.error) return toast(res && res.error ? res.error : 'Herijken mislukt')
     state.scaleResult = res
+    state.positionResult = null
     state.routeCheck = null
     await fetchState(true)
     toast(
@@ -2487,6 +2554,7 @@ document.addEventListener('click', async (event) => {
     if (!res || res.error) return toast(res && res.error ? res.error : 'Niet opgeslagen')
     state.routeCheck = null
     state.scaleResult = null
+    state.positionResult = null
     await fetchState(true)
     toast(`Afstand bewaard · ${walkMinutes(meters)} min lopen`)
     return
