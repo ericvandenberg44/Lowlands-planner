@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dagtijdlijn – voorbeeld</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      .preview-days {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin: 10px 0 14px;
+      }
+
+      .preview-route-list li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: baseline;
+        padding: 3px 0;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app" style="padding: 16px">
+      <p class="label" style="margin-top: 0">Voorbeeld</p>
+      <h1 style="font-size: 22px; margin: 4px 0 6px">Zo ziet de dagtijdlijn eruit</h1>
+      <p class="hint" style="margin: 0 0 4px">
+        <b>Verzonnen gegevens.</b> De artiesten, tijden en afstanden hieronder zijn voorbeelddata om de tijdlijn te
+        kunnen bekijken; het is geen aankondiging en er staat niets van dit alles in de echte planning. De rijen en de
+        loopstukken komen uit dezelfde module als in de app (<code>day-timeline-view.js</code> en
+        <code>dayplan.js</code>), dus wat je hier ziet is wat de app tekent zodra er tijden en metingen zijn.
+      </p>
+
+      <p class="hint walk-days" id="krappe"></p>
+      <div class="preview-days" id="days"></div>
+      <div id="plan"></div>
+
+      <div class="section-title"><b>Wat de loopstukken betekenen</b> · voorbeelddata</div>
+      <div class="card">
+        <p class="hint" style="margin-top: 0">
+          <span class="tag plan-tag gemeten">gemeten</span> één eigen meting ·
+          <span class="tag plan-tag via">via</span> de som van gemeten stukken via een tussenplek ·
+          <span class="tag plan-tag kaart">kaart</span> alleen de afstand uit de plattegrond. Groen is rustig, oranje
+          krap (minder dan 5 minuten speling), roze te laat of overlap, grijs onbekend. Zonder gemeten afstand noemt de
+          tijdlijn de afstand die nog mist in plaats van een tijd te gokken.
+        </p>
+        <ul class="list-plain preview-route-list" id="routes"></ul>
+      </div>
+    </div>
+
+    <script type="module">
+      import { dayTimelineHtml } from '/day-timeline-view.js'
+      import { dayTimeline, walkDaySummary } from '/dayplan.js'
+
+      const DAYS = ['vr 20', 'za 21', 'zo 22']
+      const DAY_COLORS = { 1: '#38bdf8', 2: '#2dd4bf', 3: '#818cf8' }
+      const LEVELS = [
+        { score: 5, label: 'Favoriet', color: '#a855f7' },
+        { score: 4, label: 'Heel graag', color: '#22c55e' },
+        { score: 3, label: 'Interessant', color: '#eab308' },
+        { score: 2, label: 'Twijfel', color: '#f97316' },
+        { score: 1, label: 'Overslaan', color: '#ef4444' },
+      ]
+
+      const STAGES = {
+        alpha: 'Alpha',
+        bravo: 'Bravo',
+        heineken: 'Heineken',
+        lima: 'Lima',
+        india: 'India',
+        xray: 'X-Ray',
+        echo: 'Echo',
+      }
+      const PLACES = { tent: 'de tent', ingang: 'de ingang van het terrein', camping: 'de camping' }
+
+      const stageName = (id) => STAGES[id] || PLACES[id] || String(id || 'onbekend')
+      const placeName = (id) => STAGES[id] || PLACES[id] || String(id || 'onbekend')
+      const esc = (value) =>
+        String(value == null ? '' : value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
+      const fmt = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+
+      // Dezelfde rij als Ons programma: tijd, naam, dag, podium, keuze en de
+      // beoordeling van jullie beiden. In de app is dit een knop naar het
+      // optreden; hier staat hij stil.
+      function row(act) {
+        const level = LEVELS.find((l) => l.score === (act.score || 4))
+        const pill = (who) =>
+          `<span class="score-pill rated" style="--c:${level.color}"><span class="score-dot"></span><span class="who">${who}</span><b>${level.label}</b></span>`
+        return `<div class="act ons">
+          <div class="act-time">${act.start_min == null ? '—' : fmt(act.start_min)}<small>${
+            act.end_min == null ? '' : fmt(act.end_min)
+          }</small></div>
+          <div class="act-body">
+            <div class="act-name">${esc(act.name)}</div>
+            <div class="act-meta">
+              <span class="tag daytag" style="--day:${DAY_COLORS[act.day]}">${DAYS[act.day - 1]}</span>
+              ${act.stage_id ? `<span class="tag stage">${esc(stageName(act.stage_id))}</span>` : ''}
+              <span class="tag choice-samen">Samen</span>
+              <span class="tag soort">band</span>
+            </div>
+            <div class="scores">${pill('Jij')}${pill('Guusje')}</div>
+          </div>
+        </div>`
+      }
+
+      // Alleen gemeten stukken staan hier; wat ontbreekt blijft onbekend.
+      const ROUTES = [
+        // Drie metingen van hetzelfde stuk: de mediaan telt (400 m).
+        { id: 'alpha|bravo', from_stage: 'alpha', to_stage: 'bravo', meters: 400, minutes: 8, source: 'mediaan', measures: 3 },
+        { id: 'alpha|india', from_stage: 'alpha', to_stage: 'india', meters: 500, minutes: 10, source: 'klok' },
+        { id: 'echo|india', from_stage: 'india', to_stage: 'echo', meters: 310, minutes: 6, source: 'klok' },
+        { id: 'bravo|india', from_stage: 'bravo', to_stage: 'india', meters: 520, minutes: 10, source: 'zelf' },
+        { id: 'bravo|echo', from_stage: 'bravo', to_stage: 'echo', meters: 250, minutes: 5, source: 'kaart' },
+        { id: 'echo|xray', from_stage: 'echo', to_stage: 'xray', meters: 260, minutes: 5, source: 'kaart' },
+        { id: 'heineken|lima', from_stage: 'lima', to_stage: 'heineken', meters: 430, minutes: 9, source: 'kaart' },
+      ]
+
+      const ACTS = {
+        1: [
+          { id: 'p1', day: 1, name: 'Polderboys', stage_id: 'alpha', start_min: 18 * 60, end_min: 19 * 60, score: 4 },
+          { id: 'p2', day: 1, name: 'Nachtvlinder', stage_id: 'bravo', start_min: 19 * 60 + 20, end_min: 20 * 60 + 20, score: 5 },
+          { id: 'p3', day: 1, name: 'De Zevende Zon', stage_id: 'india', start_min: 20 * 60 + 45, end_min: 21 * 60 + 45, score: 4 },
+          { id: 'p4', day: 1, name: 'Kapitein Kabeljauw', stage_id: 'echo', start_min: 22 * 60 + 5, end_min: 23 * 60 + 5, score: 3 },
+          { id: 'p5', day: 1, name: 'Studio Schuur', stage_id: 'alpha', start_min: 23 * 60 + 25, end_min: 24 * 60 + 25, score: 5 },
+        ],
+        2: [
+          { id: 'z1', day: 2, name: 'Het Zout', stage_id: 'alpha', start_min: 14 * 60, end_min: 15 * 60, score: 3 },
+          { id: 'z2', day: 2, name: 'Zuster Zeepaard', stage_id: 'bravo', start_min: 15 * 60 + 10, end_min: 16 * 60 + 10, score: 4 },
+          { id: 'z3', day: 2, name: 'Echo Echo', stage_id: 'india', start_min: 16 * 60 + 18, end_min: 17 * 60 + 18, score: 4 },
+          { id: 'z4', day: 2, name: 'Meisje met de Parel', stage_id: 'echo', start_min: 17 * 60, end_min: 18 * 60, score: 5 },
+          { id: 'z5', day: 2, name: 'Nachtbrakers', stage_id: 'echo', start_min: 18 * 60 + 10, end_min: 18 * 60 + 50, score: 3 },
+        ],
+        3: [
+          { id: 'x1', day: 3, name: 'De Regenmaker', stage_id: 'lima', start_min: 13 * 60, end_min: 14 * 60, score: 4 },
+          // Geen eindtijd: daar valt geen overstap mee te berekenen.
+          { id: 'x2', day: 3, name: 'Onbekende Eindtijd', stage_id: 'xray', start_min: 14 * 60 + 20, end_min: null, score: 3 },
+          { id: 'x3', day: 3, name: 'Heineken Express', stage_id: 'heineken', start_min: 16 * 60, end_min: 17 * 60, score: 4 },
+          // Geen podium: eerlijk "podium onbekend" in plaats van een looptijd.
+          { id: 'x4', day: 3, name: 'Podium Kwijt', stage_id: null, start_min: 17 * 60 + 15, end_min: 18 * 60, score: 2 },
+          // Geen tijd: hoort niet in de tijdlijn, staat eronder.
+          { id: 'x5', day: 3, name: 'Nog Geen Tijd', stage_id: 'india', start_min: null, end_min: null, score: 4 },
+        ],
+      }
+
+      let day = 1
+
+      function drawDays() {
+        document.getElementById('days').innerHTML = DAYS.map(
+          (label, index) =>
+            `<button class="btn${day === index + 1 ? '' : ' ghost'}" data-day="${index + 1}">${label}</button>`,
+        ).join('')
+      }
+
+      function drawPlan() {
+        document.getElementById('plan').innerHTML = dayTimelineHtml({
+          acts: ACTS[day],
+          routes: ROUTES,
+          rowOf: row,
+          placeName,
+          metenButton: '<span class="tag">meten</span>',
+        })
+      }
+
+      const sourceTag = (route) =>
+        route.source === 'kaart'
+          ? '<span class="tag source-badge source-kaart">kaart</span>'
+          : route.source === 'mediaan'
+            ? `<span class="tag source-badge source-mediaan">mediaan van ${route.measures} metingen</span>`
+            : route.source === 'klok'
+              ? '<span class="tag source-badge source-zelf">met de klok</span>'
+              : '<span class="tag source-badge source-zelf">zelf gemeten</span>'
+
+      document.getElementById('routes').innerHTML = ROUTES.map(
+        (route) =>
+          `<li><span>${esc(placeName(route.from_stage))} ↔ ${esc(placeName(route.to_stage))}</span><b>${route.meters} m · ${route.minutes} min</b> ${sourceTag(route)}</li>`,
+      ).join('')
+
+      // Dezelfde regel als in Ons programma: bij de teller "krappe overstap" horen
+      // de dagen, met een knop naar die dag. Hier uit de voorbeelddata van alle
+      // drie de dagen samen.
+      function drawIssues() {
+        const issues = []
+        for (const number of [1, 2, 3]) {
+          for (const step of dayTimeline({ acts: ACTS[number], routes: ROUTES })) {
+            if (!['tight', 'late', 'unknown'].includes(step.kind)) continue
+            issues.push({ ...step, next: { day: number } })
+          }
+        }
+        const days = walkDaySummary(issues)
+        const line = document.getElementById('krappe')
+        line.innerHTML = days.length
+          ? `Krappe overstappen op ${days
+              .map(
+                (entry) =>
+                  `<button class="day-link" data-day="${entry.day}" style="--day:${DAY_COLORS[entry.day]}">${
+                    DAYS[entry.day - 1]
+                  }</button> (${entry.count})`,
+              )
+              .join(' · ')}`
+          : ''
+      }
+
+      document.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-day]')
+        if (!button) return
+        day = Number(button.dataset.day)
+        drawDays()
+        drawPlan()
+      })
+
+      drawIssues()
+      drawDays()
+      drawPlan()
+    </script>
+  </body>
+</html>

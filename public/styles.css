@@ -2456,6 +2456,74 @@ textarea.notitie {
   color: var(--muted);
 }
 
+/* De dag als tijdlijn: tussen twee gekozen optredens staat het loopstuk, met de
+   tijd die we echt hebben en de speling die overblijft. De kleur zegt wat het
+   is: groen rustig, oranje krap, roze te laat of overlap, grijs onbekend. */
+.timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-leg {
+  margin: 4px 0 4px 26px;
+  padding: 6px 0 6px 12px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.plan-leg.ok {
+  border-left-color: var(--green);
+}
+
+.plan-leg.tight {
+  border-left-color: var(--orange);
+  color: var(--text);
+}
+
+.plan-leg.bad {
+  border-left-color: var(--pink);
+  color: var(--text);
+}
+
+.plan-leg.unknown {
+  border-left-color: var(--grey);
+}
+
+.plan-leg.same {
+  border-left-color: var(--line);
+  font-style: italic;
+}
+
+.plan-leg .btn {
+  margin-top: 4px;
+}
+
+/* Het etiket bij een loopstuk: één eigen meting (groen), een som via een
+   tussenplek (blauw) of alleen de kaartafstand (grijs). */
+.plan-tag {
+  margin-right: 6px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.plan-tag.gemeten {
+  background: rgba(34, 197, 94, 0.18);
+  color: #7fe0a1;
+}
+
+.plan-tag.via {
+  background: rgba(59, 130, 246, 0.18);
+  color: #9dbbf9;
+}
+
+.plan-tag.kaart {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+
 /* Meerdere metingen van hetzelfde stuk: de rij zelf, en de geschiedenis met
    tijdstippen eronder. De mediaan staat in de samenvatting, want dat is wat telt. */
 .route-line {
@@ -2486,4 +2554,21 @@ textarea.notitie {
 .source-mediaan {
   background: rgba(59, 130, 246, 0.18);
   color: #9dbbf9;
+}
+
+/* De dagen waarop een overstap krap is: een linkje naar die dag, in de kleur van
+   de dag, zodat de teller bovenaan niet een getal zonder adres blijft. */
+.walk-days {
+  margin: 8px 0 0;
+}
+
+.day-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--day, #9dbbf9);
+  text-decoration: underline;
+  cursor: pointer;
 }

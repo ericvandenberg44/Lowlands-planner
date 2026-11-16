@@ -18,6 +18,8 @@ import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { EXTRA_PLACES, TENT } from './places.js'
+import { dayTimelineHtml } from './day-timeline-view.js'
+import { walkDaySummary } from './dayplan.js'
 import { parseGpx } from './gpx.js'
 import { icsFilename, saleIcs } from './ics.js'
 import {
@@ -537,6 +539,19 @@ function navView() {
         }</span>${label}</button>`,
     )
     .join('')}</nav>`
+}
+
+// "Krappe overstappen op za 21 (2) · zo 22 (1)": elke dag is een knop naar die
+// dag, waar de tijdlijn de overstap zelf laat zien.
+function walkDaysLine(days) {
+  return `<p class="hint walk-days">Krappe overstappen op ${days
+    .map((entry) => {
+      const label = DAYS[entry.day - 1] ? DAYS[entry.day - 1].label : `dag ${entry.day}`
+      return `<button class="day-link" data-act="day" data-day="${entry.day}" style="--day:${dayColor(
+        entry.day,
+      )}">${esc(label)}</button> (${entry.count})`
+    })
+    .join(' · ')}</p>`
 }
 
 function dayChips() {
@@ -2011,6 +2026,8 @@ function onsView() {
   const dayChosen = chosen.filter((a) => a.day === state.day).sort(byStart)
   const clashes = findClashes(chosen)
   const walks = walkIssues(chosen)
+  // De teller alleen zegt niet waar het misgaat; de dagen erbij wel.
+  const walkDays = walkDaySummary(walks)
   const openChoices = acts
     .filter((a) => !choiceOf(a.id) && (myScore(a.id) >= 4 || partnerScore(a.id) >= 4))
     .sort(byStart)
@@ -2022,11 +2039,11 @@ function onsView() {
       <div class="stat"><b>${walks.length}</b><span>Krappe overstap</span></div>
       <div class="stat"><b>${openChoices.length}</b><span>Nog te beslissen</span></div>
     </div>
+    ${walkDays.length ? walkDaysLine(walkDays) : ''}
     ${dayChips()}
-    <div class="section-title"><b>${esc(DAYS[state.day - 1].long)}</b> · jullie keuzes</div>
-    ${dayChosen.length ? dayChosen.map(onsRow).join('') : '<div class="empty">Nog geen keuzes op deze dag. Tik op een artiest en kies met wie je gaat.</div>'}
+    <div class="section-title"><b>${esc(DAYS[state.day - 1].long)}</b> · tijdlijn</div>
+    ${dayTimelineView(dayChosen)}
     ${clashes.length ? `<div class="section-title"><b>Conflicten</b> · overlappende keuzes</div>${clashes.map(clashCard).join('')}` : ''}
-    ${walks.length ? `<div class="section-title"><b>Overstappen</b> · te krap of onbekend</div>${walks.map(walkCard).join('')}` : ''}
     <div class="section-title"><b>Nog te beslissen</b> · 4 of hoger bij een van jullie</div>
     ${openChoices.length ? openChoices.slice(0, 15).map((a) => actRow(a)).join('') : '<div class="empty">Alles waar jullie warm voor lopen heeft een keuze.</div>'}
     ${partner ? '' : '<p class="hint">Zodra Guusje meedoet, zie je hier ook zijn of haar beoordelingen en de overlap tussen jullie planning.</p>'}
@@ -2037,6 +2054,18 @@ function onsView() {
 // de keuze die er al in staat.
 function onsRow(act) {
   return actRow(act, true, 'ons')
+}
+
+// De dag als tijdlijn: de gekozen optredens op tijd, met tussen elk tweetal het
+// loopstuk. De rijen zijn dezelfde als in de lijsten, dus je kunt erop tikken om
+// te beoordelen of je keuze te wijzigen.
+function dayTimelineView(dayChosen) {
+  return dayTimelineHtml({
+    acts: dayChosen,
+    routes: state.data.routes || [],
+    rowOf: onsRow,
+    placeName,
+  })
 }
 
 // Looptijden: alleen als jullie ze zelf hebben ingesteld. Anders zeggen we
@@ -2061,16 +2090,6 @@ function walkIssues(acts) {
   return out
 }
 
-function walkCard(w) {
-  const label =
-    w.minutes == null
-      ? `afstand ${stageName(w.prev.stage_id)} → ${stageName(w.next.stage_id)} is nog niet ingesteld`
-      : `${w.gap} min overstap, maar ${w.minutes} min lopen${w.source ? ` (${w.source === 'kaart' ? 'kaart' : w.source === 'klok' ? 'met de klok gemeten' : w.source === 'gpx' ? 'uit je gps' : 'zelf gemeten'})` : ''}`
-  return `<div class="clash walk">
-    <b>${esc(w.prev.name)} → ${esc(w.next.name)}</b>
-    <span>${esc(DAYS[w.next.day - 1].label)} · ${fmt(w.prev.end_min)} → ${fmt(w.next.start_min)} · ${label}</span>
-  </div>`
-}
 
 /* -------------------------------- profiel -------------------------------- */
 
