@@ -1,15 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  aboutPastEdition,
   dutchDate,
   FEED_URLS,
   feedItems,
   lowlandsItems,
   newsIdFor,
+  OFFICIAL_SITEMAP_URL,
   plainText,
   relativeDate,
   relevantToPlanner,
+  officialSaleFromNews,
   rumorTitle,
+  saleDateFromText,
+  sitemapItems,
+  ticketSaleNews,
+  ticketmasterItems,
   SOURCES,
   updateCards,
   updateItems,
@@ -141,9 +148,8 @@ test('de officiële updates worden uit de HTML gelezen, met titel, link en leeft
 
 test('de leeftijd van een officieel bericht wordt een echte datum', () => {
   const items = updateItems(OFFICIAL, '2026-11-16')
-  assert.equal(items.length, 2, 'een kaart zonder leeftijd levert geen datum en valt af')
+  assert.equal(items.length, 1, 'een kaart zonder leeftijd valt af, net als de aftermovie (terugblik)')
   assert.equal(items[0].publishedAt, '2026-11-10')
-  assert.equal(items[1].publishedAt, '2026-11-02')
 })
 
 test('relatieve leeftijden omrekenen, en niets verzinnen bij onbekende tekst', () => {
@@ -167,13 +173,315 @@ test('een terugblik op een oude editie is geen nieuws voor de planning', () => {
   assert.equal(relevantToPlanner({ title: 'Iets heel anders', summary: 'Zonder festivalnaam' }), false)
 })
 
+test('een recensie zonder jaartal in de titel is een terugblik, geen nieuws', () => {
+  // Zo staan ze echt in de feeds: OOR zet het jaartal in de inleiding of alleen
+  // in de \"Gezien:\"-regel, 3voor12 noemt het vaak nergens.
+  const lorde = {
+    title: 'Lorde snoert de zeurpieten vakkundig de mond op Lowlands',
+    summary: 'In de laatste anderhalf uur van Lowlands 2026 snoert de zangeres al die zeurpieten de mond.',
+    publishedAt: '2026-08-24',
+  }
+  const dijon = {
+    title: 'Bezeten Dijon is de grootste perfectionist van Lowlands',
+    summary: 'Zondagavond in de Heineken, met een unieke sound.',
+    publishedAt: '2026-08-24',
+  }
+  assert.equal(aboutPastEdition(lorde), true, 'het jaartal staat in de inleiding')
+  assert.equal(relevantToPlanner(lorde), false)
+  assert.equal(aboutPastEdition(dijon), true, 'in augustus gaat Lowlands-nieuws over de editie van dat jaar')
+  assert.equal(relevantToPlanner(dijon), false)
+
+  assert.equal(
+    relevantToPlanner({ title: "Terugblik: Lowlands in foto's", summary: '', publishedAt: '2026-11-02' }),
+    false,
+    'een terugblik kan niet over een editie gaan die nog moet komen',
+  )
+  assert.equal(relevantToPlanner({ title: "Lowlands 2026 in foto's", summary: '', publishedAt: '2026-08-30' }), false)
+  assert.equal(
+    relevantToPlanner({ title: 'Lowlands zoekt een stagiair', summary: 'Voor de editie van 2026.', publishedAt: '2026-09-01' }),
+    false,
+    'ook \"de editie van 2026\" telt als jaartal',
+  )
+
+  // En het nieuws dat wél over 2027 gaat blijft staan, ook zonder jaartal.
+  assert.equal(
+    relevantToPlanner({ title: 'Lowlands breidt het terrein uit', summary: 'Meer ruimte bij de Alpha.', publishedAt: '2026-11-10' }),
+    true,
+  )
+  assert.equal(
+    relevantToPlanner({ title: 'Lowlands: eerste namen onderweg', summary: 'De geruchten gaan over 2027.', publishedAt: '2026-11-10' }),
+    true,
+  )
+  assert.equal(
+    relevantToPlanner({ title: 'Lowlands 2027: eerste namen', summary: 'In 2015 stond de band er al.', publishedAt: '2026-11-10' }),
+    true,
+    'een oud jaartal in de inleiding weegt niet zwaarder dan 2027 in de titel',
+  )
+
+  // Een bericht dat terugkijkt én vooruitkijkt hoort er wel bij: het jaartal van
+  // de komende editie telt, ook als het niet aan \"Lowlands\" vastgeplakt staat.
+  assert.equal(
+    relevantToPlanner({
+      title: "Lowlands bouwt om: 'vlekkenplannen' voor 2027",
+      summary: 'Na Lowlands 2026, drukker dan ooit, gaat het terrein op de schop voor 2027.',
+      publishedAt: '2026-09-01',
+    }),
+    true,
+  )
+  assert.equal(
+    relevantToPlanner({
+      title: "Lowlands 2026 in foto's, tot volgend jaar!",
+      summary: 'We zien jullie weer in 2027.',
+      publishedAt: '2026-08-30',
+    }),
+    false,
+    'een terugblik-woord houdt het bij de oude editie',
+  )
+})
+
+test('een feed met recensies levert alleen het bericht over de komende editie', () => {
+  const mixed = wrap(
+    article(
+      'Lorde snoert de zeurpieten vakkundig de mond op Lowlands',
+      'https://oor.nl/concerten/lorde-snoert-de-zeurpieten-de-mond-op-lowlands/',
+      'Mon, 24 Aug 2026 11:27:34 +0000',
+    ) +
+      article(
+        'Bezeten Dijon is de grootste perfectionist van Lowlands',
+        'https://oor.nl/concerten/bezeten-dijon-is-de-grootste-perfectionist-van-lowlands/',
+        'Mon, 24 Aug 2026 09:34:50 +0000',
+      ) +
+      article(
+        'Lowlands breidt het terrein uit voor 2027',
+        'https://oor.nl/news/lowlands-terrein-2027/',
+        'Mon, 16 Nov 2026 08:00:00 +0000',
+      ),
+  )
+  assert.deepEqual(
+    lowlandsItems(mixed).map((item) => item.title),
+    ['Lowlands breidt het terrein uit voor 2027'],
+    'de twee recensies van de vorige editie vallen af',
+  )
+})
+
+test('ook de eigen site laat een terugblik op de vorige editie vallen', () => {
+  const html = `<div><a href="/updates/aftermovie/" class="article-item"><div class="tag-label article-item__tag"><span>2 weken geleden</span></div><h2>De Lowlands 2026 Aftermovie</h2><div class="rich-text article-item__introduction"><p>Lowlands 2026 was van jullie.</p></div></a><a href="/updates/save-the-date/" class="article-item"><div class="tag-label article-item__tag"><span>2 maanden geleden</span></div><h2>Save the date: Lowlands 2027</h2><div class="rich-text article-item__introduction"><p>20, 21 en 22 augustus 2027 in Biddinghuizen.</p></div></a></div>`
+  const items = updateItems(html, '2026-11-16')
+  assert.deepEqual(items.map((item) => item.title), ['Save the date: Lowlands 2027'])
+})
+
+test('een bericht over de kaartverkoop van de komende editie wordt herkend', () => {
+  const sale = {
+    title: 'Kaartverkoop Lowlands 2027 begint zaterdag 6 februari',
+    summary: 'Om 11:00 via Ticketmaster.',
+    publishedAt: '2027-01-20',
+  }
+  assert.equal(ticketSaleNews(sale), true)
+  assert.equal(
+    ticketSaleNews(
+      { title: 'Ticketinformatie LL27', summary: 'De kaartverkoop begint zaterdag om 11:00.', publishedAt: '2027-01-20' },
+      { official: true },
+    ),
+    true,
+    'de officiële pagina hoeft Lowlands niet in de titel te noemen',
+  )
+  assert.equal(
+    ticketSaleNews(
+      { title: 'Openbaar vervoer naar Lowlands 2027', summary: 'De ticketverkoop start zaterdag 6 februari.', publishedAt: '2027-01-20' },
+    ),
+    true,
+    'het onderwerp mag ook in de inleiding staan',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Kaartverkoop Lowlands begint zaterdag', summary: 'Om 11:00.', publishedAt: '2027-02-01' }),
+    true,
+    'zonder jaartal telt een bericht uit februari 2027 mee',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Kaartverkoop Lowlands begint zaterdag', summary: '', publishedAt: '2026-11-20' }),
+    false,
+    'zonder jaartal en buiten het verkoopjaar niet',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Lowlands 2027: eerste namen onderweg', summary: '', publishedAt: '2026-11-10' }),
+    false,
+    'geen ticketonderwerp',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Kaartverkoop Lowlands 2026 begint zaterdag', summary: '', publishedAt: '2026-02-01' }),
+    false,
+    'een oude editie telt niet',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Tickets voor Pinkpop 2027', summary: '', publishedAt: '2027-01-10' }),
+    false,
+    'zonder Lowlands geen melding',
+  )
+  assert.equal(
+    ticketSaleNews({ title: 'Ticketinformatie LL26', summary: '', publishedAt: '2026-02-01' }, { official: true }),
+    false,
+    'een officieel bericht over 2026 telt niet',
+  )
+})
+
+// De sitemap van lowlands.nl: elke update is een <url> met een echte <lastmod>,
+// en de index /updates/ staat er zelf ook in.
+const SITEMAP = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://lowlands.nl/</loc><lastmod>2026-11-11</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/</loc><lastmod>2026-02-03</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/stagevacature-ll27/</loc><lastmod>2026-11-10</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/de-lowlands-2026-aftermovie/</loc><lastmod>2026-11-02</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/mega-photo-dump-lowlands-2027/</loc><lastmod>2026-09-02</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/jip-van-someren-winnaar-kick-that-ass-award-2026/</loc><lastmod>2026-10-21T09:00:00+00:00</lastmod></url>
+  <url><loc>https://lowlands.nl/updates/zonder-datum/</loc></url>
+</urlset>`
+
+test('de sitemap levert de officiële updates met hun echte lastmod-datum', () => {
+  assert.equal(OFFICIAL_SITEMAP_URL, 'https://lowlands.nl/sitemap.xml')
+  const items = sitemapItems(SITEMAP)
+  assert.deepEqual(
+    items.map((item) => item.title),
+    ['Stagevacature ll27', 'Jip van someren winnaar kick that ass award 2026', 'Mega photo dump lowlands 2027'],
+    'de index, de aftermovie (oude editie) en een entry zonder datum vallen af',
+  )
+  assert.deepEqual(
+    items.map((item) => item.publishedAt),
+    ['2026-11-10', '2026-10-21', '2026-09-02'],
+    'de echte lastmod, nieuwste eerst, en een datum met tijd wordt een dag',
+  )
+  assert.equal(items[0].link, 'https://lowlands.nl/updates/stagevacature-ll27/')
+  assert.equal(items[0].summary, '', 'geen verzonnen samenvatting: de sitemap heeft er geen')
+  assert.equal(sitemapItems(SITEMAP, 1).length, 1, 'de bovengrens werkt')
+  assert.equal(sitemapItems('').length, 0)
+  assert.equal(sitemapItems('<urlset><url><loc>https://lowlands.nl/updates/x/</loc></url></urlset>').length, 0)
+})
+
 test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   assert.deepEqual(
     SOURCES.map((source) => source.name),
-    ['lowlands.nl', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo'],
+    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo'],
   )
   assert.deepEqual(SOURCES.filter((source) => source.official).map((source) => source.name), ['lowlands.nl'], 'alleen de eigen site is officieel')
   const festileaks = SOURCES.find((source) => source.name === 'Festileaks')
   assert.deepEqual(festileaks.urls, FEED_URLS, 'de tag blijft de eerste Festileaks-bron')
   assert.ok(SOURCES.every((source) => source.urls.every((url) => /^https:\/\//.test(url))))
+})
+
+test('een 2027-event op Ticketmaster is nieuws, met de datum die daar staat', () => {
+  const payload = JSON.stringify({
+    total: 3,
+    events: [
+      {
+        title: 'Lowlands 2027 - Festivalticket',
+        url: 'https://www.ticketmaster.nl/event/lowlands-2027-festivalticket-tickets/1783000001',
+        dates: { startDate: '2027-08-20T10:00:00Z', onsaleDate: '2027-02-06T10:00:00Z' },
+        venue: { name: 'Evenemententerrein Walibi Holland', city: 'Biddinghuizen' },
+      },
+      {
+        title: 'Lowlands 2026 - Festivalticket',
+        url: 'https://www.ticketmaster.nl/event/lowlands-2026-festivalticket-tickets/1783000002',
+        dates: { startDate: '2026-08-21T10:00:00Z' },
+      },
+      {
+        title: "Oasis Live '27",
+        url: 'https://www.ticketmaster.nl/event/oasis-live-27-tickets/1783000003',
+        dates: { startDate: '2027-07-16T17:00:00Z' },
+      },
+    ],
+  })
+
+  const items = ticketmasterItems(payload, '2026-11-16')
+  assert.equal(items.length, 1, 'alleen het Lowlands-event van de komende editie')
+  assert.equal(items[0].title, 'Lowlands 2027 - Festivalticket')
+  assert.equal(items[0].link, 'https://www.ticketmaster.nl/event/lowlands-2027-festivalticket-tickets/1783000001')
+  assert.equal(items[0].publishedAt, '2026-11-16', 'de dag waarop wij het zagen')
+  assert.equal(items[0].sale, true, 'de verversing laat hier de bel van de planner rinkelen')
+  assert.equal(items[0].kind, 'gerucht', 'Ticketmaster is niet de organisatie: nog niet bevestigd')
+  assert.match(items[0].summary, /20 augustus 2027/)
+  assert.match(items[0].summary, /6 februari 2027/, 'de verkoopstart staat erbij')
+  assert.match(items[0].summary, /Evenemententerrein Walibi Holland, Biddinghuizen/)
+
+  // Zonder verkoopstart geen verzonnen verkoopdatum.
+  const noSale = ticketmasterItems(
+    JSON.stringify({
+      events: [
+        {
+          title: 'Lowlands 2027 - Festivalticket',
+          url: 'https://www.ticketmaster.nl/event/lowlands-2027/4',
+          dates: { startDate: '2027-08-20T10:00:00Z' },
+        },
+      ],
+    }),
+    '2026-11-16',
+  )
+  assert.equal(noSale.length, 1)
+  assert.doesNotMatch(noSale[0].summary, /Verkoopstart/)
+
+  // Zonder startdatum weten we de editie niet, dus telt het event niet mee.
+  assert.equal(
+    ticketmasterItems(
+      JSON.stringify({ events: [{ title: 'Lowlands 2027', url: 'https://www.ticketmaster.nl/event/x/5', dates: {} }] }),
+      '2026-11-16',
+    ).length,
+    0,
+  )
+  assert.equal(ticketmasterItems('{"events":[]}', '2026-11-16').length, 0)
+  assert.equal(ticketmasterItems('geen json', '2026-11-16').length, 0)
+  assert.equal(ticketmasterItems(payload, '').length, 0, 'zonder dag van ophalen geen datum')
+})
+
+test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () => {
+  assert.deepEqual(saleDateFromText('De kaartverkoop begint zaterdag 6 februari om 11:00.'), {
+    date: '2027-02-06',
+    time: '11:00',
+  })
+  assert.deepEqual(saleDateFromText('Lowlands 2027: kaartverkoop op 6 februari 2027, 11.00 uur'), {
+    date: '2027-02-06',
+    time: '11:00',
+  })
+  assert.deepEqual(saleDateFromText('Verkoop start 06-02-2027 om 10:00'), { date: '2027-02-06', time: '10:00' })
+  assert.equal(saleDateFromText('De verkoop begint in februari'), null, 'zonder dag geen datum')
+  assert.equal(saleDateFromText('31 februari 2027'), null, 'een onmogelijke datum telt niet')
+  assert.deepEqual(
+    saleDateFromText('Kaartverkoop 6 februari', 2028),
+    { date: '2028-02-06', time: null },
+    'zonder jaartal het editiejaar',
+  )
+
+  const official = {
+    title: 'Ticketverkoop Lowlands 2027',
+    summary: 'De kaartverkoop voor Lowlands 2027 begint zaterdag 6 februari om 11:00.',
+    source_url: 'https://lowlands.nl/updates/ticketverkoop-ll27/',
+    source_label: 'lowlands.nl, 10 november 2026',
+    published_at: '2026-11-10',
+  }
+  const sale = officialSaleFromNews([official])
+  assert.equal(sale.date, '2027-02-06')
+  assert.equal(sale.time, '11:00')
+  assert.equal(sale.link, official.source_url)
+  assert.equal(sale.sourceLabel, official.source_label)
+  assert.equal(sale.title, official.title)
+  assert.equal(sale.publishedAt, '2026-11-10')
+
+  // Alleen lowlands.nl bevestigt; een artikel van Festileaks doet dat niet.
+  assert.equal(
+    officialSaleFromNews([{ ...official, source_url: 'https://festileaks.com/2026/11/ticketverkoop-lowlands-2027/' }]),
+    null,
+  )
+  // Een bericht over de vorige editie telt niet voor 2027.
+  assert.equal(
+    officialSaleFromNews([
+      { ...official, title: 'Ticketverkoop Lowlands 2026', summary: 'De kaartverkoop begon op 7 februari 2026.' },
+    ]),
+    null,
+  )
+  // Wel een officieel bericht, maar zonder leesbare datum: dat komt terug zonder datum.
+  const noDate = officialSaleFromNews([
+    { ...official, summary: 'De kaartverkoop voor Lowlands 2027 gaat binnenkort beginnen.' },
+  ])
+  assert.equal(noDate.date, null)
+  assert.equal(noDate.link, official.source_url)
+  assert.equal(officialSaleFromNews([]), null)
+  assert.equal(officialSaleFromNews([official, { ...official, published_at: '2026-11-12' }]).publishedAt, '2026-11-12')
 })
