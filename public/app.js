@@ -133,6 +133,23 @@ const $app = () => document.getElementById('app')
 loadCache()
 render()
 fetchState()
+
+// Elke tabwissel en elk open detailpaneel is een stap in de geschiedenis. Zo
+// blijft de terugknop op Android en de veegbeweging op iOS binnen de app in
+// plaats van hem te sluiten.
+replaceUi()
+window.addEventListener('popstate', (event) => {
+  const entry = event.state
+  if (!entry || !entry.ll27) return
+  state.tab = entry.tab || state.tab
+  state.sheetActId = entry.act || null
+  state.noteDraft = null
+  state.tipDraft = null
+  state.scrollToNow = state.tab === 'schema' && Boolean(nowInfo())
+  render()
+  const top = Number(entry.scroll) || 0
+  requestAnimationFrame(() => window.scrollTo(0, top))
+})
 fetchArtistInfo()
 setInterval(() => {
   if (document.visibilityState === 'visible' && !state.authRequired) fetchState(true)
@@ -167,6 +184,7 @@ if ('serviceWorker' in navigator) {
     const data = event.data || {}
     if (data.type === 'open-act' && data.actId) {
       state.sheetActId = data.actId
+      pushUi()
       render()
     }
   })
@@ -1925,6 +1943,24 @@ async function copyText(text) {
   }
 }
 
+// Wat er nu op het scherm staat, als geschiedenisstap. De scrollpositie gaat
+// mee, zodat terugkeren naar een tab je niet naar boven gooit.
+function uiEntry() {
+  return { ll27: 1, tab: state.tab, act: state.sheetActId || null, scroll: Math.round(window.scrollY || 0) }
+}
+
+function pushUi() {
+  try {
+    history.pushState(uiEntry(), '')
+  } catch {}
+}
+
+function replaceUi() {
+  try {
+    history.replaceState(uiEntry(), '')
+  } catch {}
+}
+
 function stageName(id) {
   const stage = (state.data.stages || []).find((s) => s.id === id)
   return stage ? stage.name : id || ''
@@ -2176,10 +2212,13 @@ document.addEventListener('click', async (event) => {
   if (['rate', 'join', 'preview', 'apply', 'seen', 'rename', 'pick-name'].includes(act)) event.preventDefault()
 
   if (act === 'tab') {
-    state.tab = target.dataset.tab
+    const nextTab = target.dataset.tab
+    const changed = nextTab !== state.tab || Boolean(state.sheetActId)
+    state.tab = nextTab
     state.sheetActId = null
     state.noteDraft = null
     state.scrollToNow = state.tab === 'schema' && Boolean(nowInfo())
+    if (changed) pushUi()
     render()
     window.scrollTo({ top: 0 })
     return
@@ -2442,6 +2481,7 @@ document.addEventListener('click', async (event) => {
   if (act === 'open') {
     const actId = target.dataset.id
     state.sheetActId = actId
+    pushUi()
     state.noteDraft = null
     state.tipDraft = null
     for (const tip of state.data.tips || []) {
@@ -2453,6 +2493,12 @@ document.addEventListener('click', async (event) => {
   }
 
   if (act === 'close-sheet') {
+    // Het paneel is een eigen geschiedenisstap: terug sluit hem, en de
+    // terugknop blijft daarna bij de juiste tab uitkomen.
+    if (history.state && history.state.ll27 && history.state.act) {
+      history.back()
+      return
+    }
     state.sheetActId = null
     render()
     return
