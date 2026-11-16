@@ -1,7 +1,7 @@
 // Lowlands Planner — client
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
 import { dropOp, queueSummary, shouldRetry, upsertOp } from './queue.js'
-import { leavePlan, routeMetersBetween, travelMinutes } from './leave.js'
+import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 
@@ -556,7 +556,7 @@ function liveCard() {
     }
     ${
       next
-        ? `<div class="live-next ${dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''}">
+        ? `<div class="live-next ${dep.plan && dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''}">
             <span class="label">Hierna · over ${minutes} min</span>
             <b>${esc(next.name)}</b> <span class="hint">${esc(stageName(next.stage_id))} · ${fmt(next.start_min)}</span>
             ${departureLine(dep)}
@@ -1196,7 +1196,6 @@ function pauseFollow() {
 // als systeemmelding, als je daar toestemming voor hebt gegeven. De looptijd is
 // de afstand tussen het podium waar je nu staat en het volgende podium.
 const NOTIFIED_KEY = 'll27:notified'
-const FALLBACK_TRAVEL = 15 // zonder vorige plek: reken op een kwartier lopen
 
 function pickedAct(a) {
   return (choiceOf(a.id) && choiceOf(a.id) !== 'overslaan') || myScore(a.id) >= 4
@@ -1215,11 +1214,17 @@ function currentStageAct(now) {
 function departureFor(next, now) {
   if (!next || !now) return null
   const from = currentStageAct(now)
-  const meters = from ? routeMetersBetween(state.data.routes, from.stage_id, next.stage_id) : null
-  const travel = meters == null ? FALLBACK_TRAVEL : travelMinutes(meters)
-  const plan = leavePlan({ nowMinute: now.minute, startMinute: next.start_min, travel })
+  const advice = departureAdvice({
+    fromStage: from ? from.stage_id : null,
+    toStage: next.stage_id,
+    routes: state.data.routes,
+  })
+  if (!advice) return null
+  // Geen bekende afstand: geen vertrektijd. Een geschat kwartier is verzonnen.
+  if (advice.travel == null) return { from, travel: null, plan: null, kind: advice.kind, sameStage: false }
+  const plan = leavePlan({ nowMinute: now.minute, startMinute: next.start_min, travel: advice.travel })
   if (!plan) return null
-  return { from, travel, plan, estimated: meters == null, sameStage: Boolean(from && from.stage_id === next.stage_id) }
+  return { from, travel: advice.travel, plan, kind: advice.kind, sameStage: advice.kind === 'same-stage' }
 }
 
 function nextPicked(now) {
@@ -1232,13 +1237,18 @@ function nextPicked(now) {
 
 function departureWalk(dep) {
   if (dep.sameStage) return 'je hoeft niet te lopen'
-  if (dep.estimated) return `${dep.travel} min lopen (geschat)`
   return `${dep.travel} min lopen vanaf ${esc(stageName(dep.from.stage_id))}`
 }
 
 // "Weg om 21:18 — 12 min lopen vanaf Alpha", of "Nu weg" als het zover is.
+// Zonder bekende afstand staat er geen tijd maar de reden: liever geen advies
+// dan een verzonnen kwartier.
 function departureLine(dep) {
   if (!dep) return ''
+  if (!dep.plan) {
+    const why = noAdviceNote(dep, esc(stageName(dep.from.stage_id)))
+    return `<div class="leave-line hint">Geen vertrektijd — ${why}</div>`
+  }
   const walk = departureWalk(dep)
   if (dep.plan.late) return `<div class="leave-line late">Nu weg — ${walk}</div>`
   const soon = dep.plan.minutesUntilLeave <= 10 ? 'soon' : ''
@@ -1252,8 +1262,9 @@ function checkNearStart() {
   const next = nextPicked(now)
   if (!next) return
   const dep = departureFor(next, now)
-  // Pas waarschuwen als je echt moet lopen, niet al een half uur vooraf.
-  if (!dep || !dep.plan.late) return
+  // Pas waarschuwen als je echt moet lopen, niet al een half uur vooraf — en
+  // alleen als de looptijd bekend is.
+  if (!dep || !dep.plan || !dep.plan.late) return
   let seen = {}
   try {
     seen = JSON.parse(localStorage.getItem(NOTIFIED_KEY) || '{}')

@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { leavePlan, routeMetersBetween, travelMinutes, WALK_METERS_PER_MINUTE } from '../public/leave.js'
+import {
+  departureAdvice,
+  leavePlan,
+  noAdviceNote,
+  routeMetersBetween,
+  travelMinutes,
+  WALK_METERS_PER_MINUTE,
+} from '../public/leave.js'
 
 test('looptijd volgt uit de afstand: 3 km/u, dus 50 meter per minuut', () => {
   assert.equal(WALK_METERS_PER_MINUTE, 50)
@@ -26,6 +33,56 @@ test('de afstand tussen twee podia: eigen meting gaat voor de kaart', () => {
 
   const own = [...routes, { id: 'alpha|bravo', from: 'alpha', to: 'bravo', meters: 500, minutes: 10, source: 'zelf' }]
   assert.equal(routeMetersBetween(own, 'alpha', 'bravo'), 500, 'je eigen meting telt boven de kaart')
+})
+
+test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname', () => {
+  const routes = [{ id: 'alpha|bravo', from: 'alpha', to: 'bravo', meters: 420, minutes: 8, source: 'kaart' }]
+
+  // Eerste gekozen optreden van de dag: je staat nog nergens, dus er is geen
+  // vertrekpunt. Een kwartier gokken zou een verzonnen tijd als advies geven.
+  assert.deepEqual(departureAdvice({ fromStage: null, toStage: 'alpha', routes }), {
+    kind: 'unknown-start',
+    from: null,
+    travel: null,
+  })
+  assert.equal(departureAdvice({ fromStage: null, toStage: 'bravo', routes }).travel, null, 'ook met een bekende route geldt: geen vertrekpunt, geen tijd')
+
+  // Vorige podium wel bekend, maar de afstand ernaartoe is nooit gemeten.
+  const noRoute = departureAdvice({ fromStage: 'india', toStage: 'bravo', routes })
+  assert.equal(noRoute.kind, 'unknown-route')
+  assert.equal(noRoute.travel, null)
+  assert.equal(noRoute.from, 'india', 'de melding kan wel zeggen vanaf welk podium het niet bekend is')
+
+  // Wel bekend: dan pas een tijd.
+  assert.deepEqual(departureAdvice({ fromStage: 'alpha', toStage: 'bravo', routes }), {
+    kind: 'walk',
+    from: 'alpha',
+    travel: 8,
+  })
+  assert.deepEqual(departureAdvice({ fromStage: 'bravo', toStage: 'bravo', routes }), {
+    kind: 'same-stage',
+    from: 'bravo',
+    travel: 0,
+  })
+  assert.equal(departureAdvice({ fromStage: 'alpha', toStage: null, routes }), null)
+})
+
+test('de uitleg zegt wat er ontbreekt in plaats van een geschatte tijd', () => {
+  const routes = []
+  const first = departureAdvice({ fromStage: null, toStage: 'alpha', routes })
+  assert.equal(noAdviceNote(first, 'Alpha'), 'eerste optreden van de dag, afstand vanaf je camping onbekend')
+
+  const unknownRoute = departureAdvice({ fromStage: 'india', toStage: 'bravo', routes })
+  assert.equal(noAdviceNote(unknownRoute, 'India'), 'afstand vanaf India nog niet bekend')
+
+  // Bij een bekende afstand is er niets uit te leggen: dan komt er een tijd.
+  const known = departureAdvice({
+    fromStage: 'alpha',
+    toStage: 'bravo',
+    routes: [{ id: 'alpha|bravo', from: 'alpha', to: 'bravo', meters: 420, minutes: 8 }],
+  })
+  assert.equal(noAdviceNote(known, 'Alpha'), null)
+  assert.equal(noAdviceNote(null, 'Alpha'), null)
 })
 
 test('je moet weg op de starttijd min de looptijd', () => {

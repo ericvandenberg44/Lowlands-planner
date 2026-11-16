@@ -27,6 +27,27 @@ export function routeMetersBetween(routes, from, to) {
   return row.meters == null ? Math.round(Number(row.minutes) * WALK_METERS_PER_MINUTE) : Number(row.meters)
 }
 
+// Wat is er eerlijk te zeggen over de tocht naar het volgende optreden? We kennen
+// alleen afstanden tussen podia. Sta je nog nergens (eerste optreden van de dag),
+// of is de afstand vanaf jouw podium niet gemeten, dan is er geen looptijd — en
+// dus ook geen vertrektijd. Een kwartier gokken zou een aanname als advies
+// verkopen; dan liever geen advies.
+export function departureAdvice({ fromStage, toStage, routes }) {
+  if (!toStage) return null
+  if (!fromStage) return { kind: 'unknown-start', from: null, travel: null }
+  const meters = routeMetersBetween(routes, fromStage, toStage)
+  if (meters == null) return { kind: 'unknown-route', from: fromStage, travel: null }
+  return { kind: meters === 0 ? 'same-stage' : 'walk', from: fromStage, travel: travelMinutes(meters) }
+}
+
+// Waarom er geen vertrektijd staat. Gewone taal, zonder aanname: de lezer ziet
+// meteen wat er ontbreekt (een vertrekpunt of een gemeten afstand).
+export function noAdviceNote(advice, stageLabel) {
+  if (!advice || advice.travel != null) return null
+  if (advice.kind === 'unknown-start') return 'eerste optreden van de dag, afstand vanaf je camping onbekend'
+  return `afstand vanaf ${stageLabel} nog niet bekend`
+}
+
 // Het starttijdstip min de looptijd. `minutesUntilLeave` is hoeveel minuten je
 // nog hebt voordat je moet lopen; `late` betekent: het is tijd (of te laat).
 export function leavePlan({ nowMinute, startMinute, travel }) {
