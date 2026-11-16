@@ -1701,10 +1701,19 @@ function departureFor(next, now) {
   })
   if (!advice) return null
   // Geen bekende afstand: geen vertrektijd. Een geschat kwartier is verzonnen.
-  if (advice.travel == null) return { from, travel: null, plan: null, kind: advice.kind, sameStage: false }
+  if (advice.travel == null)
+    return { from, travel: null, plan: null, kind: advice.kind, sameStage: false, via: advice.via || [], measures: advice.measures || 0 }
   const plan = leavePlan({ nowMinute: now.minute, startMinute: next.start_min, travel: advice.travel })
   if (!plan) return null
-  return { from, travel: advice.travel, plan, kind: advice.kind, sameStage: advice.kind === 'same-stage' }
+  return {
+    from,
+    travel: advice.travel,
+    plan,
+    kind: advice.kind,
+    sameStage: advice.kind === 'same-stage',
+    via: advice.via || [],
+    measures: advice.measures || 0,
+  }
 }
 
 function nextPicked(now) {
@@ -1717,7 +1726,13 @@ function nextPicked(now) {
 
 function departureWalk(dep) {
   if (dep.sameStage) return 'je hoeft niet te lopen'
-  return `${dep.travel} min lopen vanaf ${esc(placeName(dep.from.stage_id))}`
+  // Loopt de som via een tussenplek, dan staat die erbij: je weet dan dat de tijd
+  // uit twee metingen komt en waar je langs gaat.
+  const via =
+    dep.via && dep.via.length
+      ? ` via ${dep.via.map((place) => viaPlace(place)).join(' en ')} (${dep.measures} metingen)`
+      : ''
+  return `${dep.travel} min lopen vanaf ${esc(placeName(dep.from.stage_id))}${esc(via)}`
 }
 
 // "Weg om 21:18 — 12 min lopen vanaf Alpha", of "Nu weg" als het zover is.
@@ -2919,6 +2934,13 @@ function stageName(id) {
 function placeName(id) {
   const extra = EXTRA_PLACES.find((place) => place.id === id)
   return extra ? extra.label : stageName(id)
+}
+
+// In een loopstuk is de korte naam genoeg: "via de ingang · 2 metingen", niet
+// de hele uitleg van de plek.
+function viaPlace(id) {
+  const name = placeName(id)
+  return name.startsWith('de ingang') ? 'de ingang' : name.startsWith('de tent') ? 'de tent' : name
 }
 
 function ratingOf(userId, actId) {

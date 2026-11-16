@@ -6,6 +6,7 @@ import {
   leavePlan,
   noAdviceNote,
   routeMeters,
+  routePath,
   routeMetersBetween,
   travelMinutes,
   WALK_METERS_PER_MINUTE,
@@ -57,11 +58,62 @@ test('vanaf de tent telt de app de twee gemeten stukken op', () => {
     kind: 'walk',
     from: 'tent',
     travel: 16,
+    via: ['ingang'],
+    measures: 2,
   })
   assert.equal(
     noAdviceNote(departureAdvice({ fromStage: 'tent', toStage: 'alpha', routes: [] }), 'alpha'),
     'meet eerst de tent → ingang en de ingang → alpha',
   )
+})
+
+test('een rij die in reisvolgorde is opgeslagen is nog steeds een directe meting', () => {
+  const routes = [{ id: 'bravo|alpha', from_stage: 'bravo', to_stage: 'alpha', meters: 400, source: 'klok' }]
+  const path = routePath(routes, 'alpha', 'bravo')
+  assert.equal(path.kind, 'direct', 'geen omweg verzinnen als de meting er gewoon is')
+  assert.equal(path.meters, 400)
+  assert.equal(path.measures, 1)
+  assert.deepEqual(path.via, [])
+})
+
+test('zonder directe meting telt de route de gemeten stukken via een tussenplek op', () => {
+  const routes = [
+    { id: 'ingang|tent', from: 'tent', to: 'ingang', meters: 300, source: 'klok' },
+    { id: 'alpha|ingang', from: 'ingang', to: 'alpha', meters: 500, source: 'zelf' },
+    { id: 'alpha|bravo', from: 'alpha', to: 'bravo', meters: 400, source: 'klok' },
+  ]
+
+  const path = routePath(routes, 'tent', 'alpha')
+  assert.equal(path.kind, 'via')
+  assert.equal(path.meters, 800, '300 + 500 meter, twee echte metingen')
+  assert.deepEqual(path.via, ['ingang'], 'de tussenplek staat erbij')
+  assert.equal(path.measures, 2)
+  assert.equal(path.hops.length, 2)
+
+  // Ook de andere kant op, en met een derde stuk erbij.
+  assert.equal(routePath(routes, 'alpha', 'tent').meters, 800)
+  const three = routePath(routes, 'tent', 'bravo')
+  assert.equal(three.kind, 'via')
+  assert.equal(three.meters, 1200)
+  assert.deepEqual(three.via, ['ingang', 'alpha'])
+  assert.equal(three.measures, 3)
+
+  // Een directe meting gaat voor de som.
+  const direct = [...routes, { id: 'alpha|tent', from: 'tent', to: 'alpha', meters: 700, source: 'klok' }]
+  const own = routePath(direct, 'tent', 'alpha')
+  assert.equal(own.kind, 'direct')
+  assert.equal(own.meters, 700)
+  assert.deepEqual(own.via, [])
+  assert.equal(own.measures, 1)
+
+  // Zonder aaneengesloten gemeten stukken is er geen route.
+  assert.equal(routePath(routes, 'echo', 'alpha'), null)
+  assert.equal(routeMeters(routes, 'echo', 'alpha'), null)
+
+  // Meer dan drie stukken achter elkaar is geen route meer maar een gok.
+  const chain = ['a|b', 'b|c', 'c|d', 'd|e'].map((id) => ({ id, meters: 100, source: 'zelf' }))
+  assert.equal(routePath(chain, 'a', 'd').measures, 3)
+  assert.equal(routePath(chain, 'a', 'e'), null)
 })
 
 test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname', () => {
@@ -73,6 +125,8 @@ test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname
     kind: 'unknown-start',
     from: null,
     travel: null,
+    via: [],
+    measures: 0,
   })
   assert.equal(departureAdvice({ fromStage: null, toStage: 'bravo', routes }).travel, null, 'ook met een bekende route geldt: geen vertrekpunt, geen tijd')
 
@@ -87,11 +141,15 @@ test('zonder bekende afstand komt er geen vertrektijd, in plaats van een aanname
     kind: 'walk',
     from: 'alpha',
     travel: 8,
+    via: [],
+    measures: 1,
   })
   assert.deepEqual(departureAdvice({ fromStage: 'bravo', toStage: 'bravo', routes }), {
     kind: 'same-stage',
     from: 'bravo',
     travel: 0,
+    via: [],
+    measures: 0,
   })
   assert.equal(departureAdvice({ fromStage: 'alpha', toStage: null, routes }), null)
 })
