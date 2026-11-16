@@ -7,6 +7,8 @@ import {
   startWalk,
   stopWalk,
   validWalk,
+  walkedToday,
+  walkDay,
   walkSeconds,
 } from '../public/walkclock.js'
 
@@ -68,4 +70,31 @@ test('een bewaarde meting komt alleen terug als hij compleet is', () => {
     { from: 'alpha', startedAt: 1000, to: null, stoppedAt: null },
     'een aankomst vóór de start is onzin',
   )
+})
+
+test('het vandaag-totaal rekent met de festivaldag, niet met UTC', () => {
+  // 22:30 UTC op 22 augustus is 00:30 in Biddinghuizen op 23 augustus.
+  const lateWalk = { started_at: '2026-08-22T22:30:00.000Z', meters: 300 }
+  assert.equal(walkDay(lateWalk.started_at), '2026-08-23', 'de dag van de wandeling is de lokale dag')
+  assert.equal(
+    String(lateWalk.started_at).slice(0, 10),
+    '2026-08-22',
+    'de UTC-dag zou hem op de vorige dag zetten',
+  )
+  assert.equal(walkedToday([lateWalk], Date.parse('2026-08-23T00:10:00+02:00')), 300, 'telt bij de nieuwe dag')
+  assert.equal(walkedToday([lateWalk], Date.parse('2026-08-22T23:50:00+02:00')), 0, 'niet meer bij de dag ervoor')
+
+  // Een avondwandeling en de nachtwandeling erna vallen op verschillende dagen.
+  const evening = { started_at: '2026-08-22T19:00:00.000Z', meters: 500 }
+  assert.equal(walkDay(evening.started_at), '2026-08-22')
+  assert.equal(walkedToday([evening], Date.parse('2026-08-22T23:00:00+02:00')), 500)
+  assert.equal(walkedToday([evening, lateWalk], Date.parse('2026-08-23T00:05:00+02:00')), 300)
+
+  // Zomertijd en wintertijd: de grens blijft de lokale middernacht.
+  assert.equal(walkDay('2026-12-31T23:30:00.000Z'), '2027-01-01')
+  assert.equal(walkDay('2026-01-01T23:30:00.000Z'), '2026-01-02')
+
+  assert.equal(walkDay('geen datum'), '', 'zonder datum geen dag')
+  assert.equal(walkedToday(null, Date.now()), 0)
+  assert.equal(walkedToday([{ meters: 400 }], Date.parse('2026-08-23T12:00:00+02:00')), 0, 'zonder begintijd telt niets mee')
 })

@@ -10,6 +10,40 @@ export const WALK_CLOCK_KEY = 'll27:walk'
 // Korter dan dit is geen loopmeting maar een misklik.
 export const MIN_WALK_SECONDS = 15
 
+// Het festival staat in Biddinghuizen; de dag van een wandeling is de dag daar,
+// niet die in UTC. Een wandeling van 00:30 plaatselijke tijd valt in UTC nog op
+// de dag ervoor, en zo'n wandeling hoort gewoon bij de nieuwe dag.
+export const FESTIVAL_TZ = 'Europe/Amsterdam'
+
+export function walkDay(value, timeZone = FESTIVAL_TZ) {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = () =>
+    new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
+  let year, month, day
+  try {
+    for (const part of parts()) {
+      if (part.type === 'year') year = part.value
+      if (part.type === 'month') month = part.value
+      if (part.type === 'day') day = part.value
+    }
+  } catch {
+    year = String(date.getFullYear())
+    month = String(date.getMonth() + 1).padStart(2, '0')
+    day = String(date.getDate()).padStart(2, '0')
+  }
+  return year && month && day ? `${year}-${month}-${day}` : ''
+}
+
+// Wat je op één dag gelopen hebt, met de festivaldag als grens.
+export function walkedToday(walks, now = Date.now()) {
+  const today = walkDay(now)
+  if (!today || !Array.isArray(walks)) return 0
+  return walks
+    .filter((w) => w && walkDay(w.started_at) === today)
+    .reduce((sum, w) => sum + Number(w.meters || 0), 0)
+}
+
 export function startWalk(from, startedAt) {
   if (!from || !Number.isFinite(startedAt)) return null
   return { from, startedAt, to: null, stoppedAt: null }

@@ -5,7 +5,16 @@ import { departureAdvice, leavePlan, noAdviceNote } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
-import { clockText, measuredMinutes, startWalk, stopWalk, validWalk, walkSeconds, WALK_CLOCK_KEY } from './walkclock.js'
+import {
+  clockText,
+  measuredMinutes,
+  startWalk,
+  stopWalk,
+  validWalk,
+  walkedToday,
+  walkSeconds,
+  WALK_CLOCK_KEY,
+} from './walkclock.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
 // sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
@@ -2330,10 +2339,9 @@ function gpxImportView() {
       .map((s) => `<option value="${esc(s.id)}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`)
       .join('')
   const walks = state.data.walks || []
-  const today = new Date().toISOString().slice(0, 10)
-  const todayMeters = walks
-    .filter((w) => String(w.started_at || '').slice(0, 10) === today)
-    .reduce((sum, w) => sum + Number(w.meters || 0), 0)
+  // De dag van de wandeling is de festivaldag, niet de UTC-dag: een wandeling
+  // om 00:30 plaatselijke tijd hoort bij de nieuwe dag.
+  const todayMeters = walkedToday(walks)
   const totalMeters = walks.reduce((sum, w) => sum + Number(w.meters || 0), 0)
   const gpx = state.gpx
 
