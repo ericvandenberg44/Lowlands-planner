@@ -1584,7 +1584,25 @@ function routeCheckView() {
 function routeScaleView() {
   const result = state.scaleResult
   if (!result) return ''
-  return `<p class="hint">Schaal herijkt met ${result.pairs.length} eigen ${result.pairs.length === 1 ? 'meting' : 'metingen'} · kaart × ${result.scale.toFixed(3)} · gemiddelde afwijking ${result.meanAbsBefore}% → <b>${result.meanAbsAfter}%</b>, grootste ${result.maxAbsBefore}% → ${result.maxAbsAfter}%. ${result.updated} kaartafstanden opnieuw doorgerekend; zelf gemeten afstanden bleven staan.</p>
+  const excluded = result.excluded || []
+  const count = result.used == null ? result.pairs.length : result.used
+  const lead =
+    result.changed === false
+      ? `De kaart was al herijkt met deze metingen: schaal × ${result.scale.toFixed(3)}, er is niets veranderd.`
+      : `Schaal herijkt met ${count} eigen ${count === 1 ? 'meting' : 'metingen'} · kaart × ${Number(result.before || 1).toFixed(
+          3,
+        )} → <b>× ${result.scale.toFixed(3)}</b> · gemiddelde afwijking ${result.meanAbsBefore}% → <b>${result.meanAbsAfter}%</b>, grootste ${result.maxAbsBefore}% → ${result.maxAbsAfter}%. ${result.updated} kaartafstanden opnieuw doorgerekend; zelf gemeten afstanden bleven staan.`
+  return `<p class="hint">${lead}</p>
+    ${
+      excluded.length
+        ? `<p class="hint">Buiten beschouwing gelaten: ${excluded
+            .map(
+              (e) =>
+                `${esc(stageName(e.from))} ↔ ${esc(stageName(e.to))} (jij ${e.userMeters} m, kaart ${e.mapMeters} m)`,
+            )
+            .join('; ')}. Zo'n uitschieter zou de hele kaart scheeftrekken.</p>`
+        : ''
+    }
     <ul class="list-plain route-list">${result.pairs
       .map(
         (p) =>
@@ -2448,7 +2466,11 @@ document.addEventListener('click', async (event) => {
     state.scaleResult = res
     state.routeCheck = null
     await fetchState(true)
-    toast(`Kaart herijkt ×${Number(res.scale).toFixed(3)}`)
+    toast(
+      res.changed === false
+        ? 'Kaart was al herijkt met deze metingen'
+        : `Kaart herijkt ×${Number(res.scale).toFixed(3)}`,
+    )
     return
   }
 

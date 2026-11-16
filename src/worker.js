@@ -562,21 +562,45 @@ async function calibrateRoutes(env, user) {
     return json({ error: 'Er zijn minstens drie zelf gemeten afstanden nodig om te herijken' }, 400)
   }
 
-  let sumUserTimesMap = 0
-  let sumMapSquared = 0
+  // Zoek de schaal die zoveel mogelijk metingen tegelijk verklaart. Eén typefout
+  // (290 in plaats van 2900 meter) mag de rest niet scheeftrekken, en met weinig
+  // metingen is een mediaan daar te zwak voor: elke meting is een kandidaat en
+  // degene met de meeste medestanders wint.
+  const round4 = (value) => Math.round(value * 10000) / 10000
+  const inliersAt = (candidate) =>
+    measured.filter((r) => {
+      const expected = seed.get(r.id).meters * candidate
+      return Math.abs(Number(r.meters) - expected) <= Math.max(0.4 * expected, 50)
+    })
+  let best = []
   for (const r of measured) {
-    const m = seed.get(r.id).meters
-    sumUserTimesMap += Number(r.meters) * m
-    sumMapSquared += m * m
+    const inliers = inliersAt(Number(r.meters) / seed.get(r.id).meters)
+    if (inliers.length > best.length) best = inliers
   }
-  const scale = Math.round((sumUserTimesMap / sumMapSquared) * 10000) / 10000
+  // Met minder dan drie medestanders valt er niets meer te fitten: dan wegen
+  // alle metingen mee en beslist de grens hieronder of het antwoord zin heeft.
+  const used = best.length >= 3 ? best : measured
+  const excluded = measured.filter((r) => !used.includes(r))
+
+  const leastSquares = (list) => {
+    let sumUserTimesMap = 0
+    let sumMapSquared = 0
+    for (const r of list) {
+      const m = seed.get(r.id).meters
+      sumUserTimesMap += Number(r.meters) * m
+      sumMapSquared += m * m
+    }
+    return round4(sumUserTimesMap / sumMapSquared)
+  }
+
+  const scale = leastSquares(used)
   if (!(scale >= 0.6 && scale <= 1.6)) {
-    return json({ error: 'De metingen wijken te veel af van de kaart om de schaal te herijken' }, 400)
+    return json({ error: 'De metingen spreken elkaar te veel tegen om één schaal te kiezen' }, 400)
   }
 
   const oldScale = Number(await setting(env, 'map_scale')) || 1
   const pct = (userMeters, mapMeters) => (mapMeters ? Math.round(((userMeters - mapMeters) / mapMeters) * 100) : 0)
-  const pairs = measured.map((r) => {
+  const pairs = used.map((r) => {
     const s = seed.get(r.id)
     const userMeters = Number(r.meters)
     const mapBefore = Math.round(s.meters * oldScale)
@@ -613,6 +637,19 @@ async function calibrateRoutes(env, user) {
   return json({
     ok: true,
     scale,
+    before: oldScale,
+    changed: Math.abs(scale - oldScale) >= 0.005,
+    used: used.length,
+    excluded: excluded.map((r) => {
+      const s = seed.get(r.id)
+      return {
+        id: r.id,
+        from: s.from,
+        to: s.to,
+        userMeters: Number(r.meters),
+        mapMeters: Math.round(s.meters * scale),
+      }
+    }),
     updated: statements.length,
     pairs: pairs.sort((a, b) => Math.abs(b.pctAfter) - Math.abs(a.pctAfter)),
     meanAbsBefore: meanAbs('pctBefore'),

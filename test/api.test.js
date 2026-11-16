@@ -362,6 +362,10 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   assert.equal(longNote.status, 200)
   assert.equal((await state('u2')).notes.find((n) => n.act_id === actId).note.length, 280)
 
+  const tooFew = await call('/api/routes/calibrate', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(tooFew.status, 400)
+  assert.match(tooFew.data.error, /drie/, 'herijken vraagt om minstens drie eigen metingen')
+
   const route = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'bravo', to: 'alpha', minutes: 8 } })
   assert.equal(route.status, 200)
   const routes = (await state('u1')).routes
@@ -424,6 +428,31 @@ test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () =>
   const mapAfter = new Map(afterCalibration.routes.filter((r) => r.source === 'kaart').map((r) => [r.id, r.meters]))
   const rescaled = [...mapBefore].filter(([id, meters]) => mapAfter.get(id) !== meters)
   assert.ok(rescaled.length > 0, 'de kaartafstanden zijn opnieuw berekend')
+  assert.equal(calibrated.data.changed, true, 'de schaal is echt veranderd')
+  assert.equal(calibrated.data.used, 3, 'alle drie de metingen deden mee')
+
+  // Nog eens herijken met precies dezelfde metingen: er valt niets meer te
+  // winnen, dus de schaal blijft gelijk en het antwoord zegt dat ook.
+  const again = await call('/api/routes/calibrate', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.scale, calibrated.data.scale)
+  assert.equal(again.data.changed, false, 'twee keer herijken verandert niets')
+
+  // Een typefout (2900 in plaats van 290 meter) mag de andere metingen niet
+  // scheeftrekken: hij valt af en de schaal blijft staan.
+  const typo = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'echo', to: 'hacienda', meters: 2900 } })
+  assert.equal(typo.status, 200)
+  const robust = await call('/api/routes/calibrate', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(robust.status, 200)
+  assert.ok(
+    robust.data.excluded.some((p) => p.id === 'echo|hacienda'),
+    'de uitschieter wordt buiten beschouwing gelaten',
+  )
+  assert.equal(robust.data.used, 3)
+  assert.ok(
+    Math.abs(robust.data.scale - calibrated.data.scale) < 0.02,
+    'de schaal blijft vrijwel gelijk ondanks de uitschieter',
+  )
 
   const badRoute = await call('/api/route', { user: 'u1', method: 'POST', body: { from: 'alpha', to: 'alpha', minutes: 5 } })
   assert.equal(badRoute.status, 400)
