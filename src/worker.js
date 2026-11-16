@@ -314,6 +314,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/join' && request.method === 'POST') return await join(env, user, await body(request))
     if (path === '/api/profile' && request.method === 'POST') return await profile(env, user, await body(request))
     if (path === '/api/here' && request.method === 'POST') return await setHere(env, user, await body(request))
+    if (path === '/api/tent' && request.method === 'POST') return await setTent(env, user, await body(request))
     if (path === '/api/rating' && request.method === 'POST') return await rate(env, user, await body(request))
     if (path === '/api/note' && request.method === 'POST') return await setNote(env, user, await body(request))
     if (path === '/api/choice' && request.method === 'POST') return await setChoice(env, user, await body(request))
@@ -371,6 +372,13 @@ async function getState(env, user) {
   const choices = await env.DB.prepare('SELECT * FROM choices').all()
   const notes = await env.DB.prepare('SELECT * FROM notes').all()
   const routes = await env.DB.prepare('SELECT * FROM routes').all()
+  const tentRaw = await setting(env, 'tent')
+  let tent = null
+  try {
+    tent = tentRaw ? JSON.parse(tentRaw) : null
+  } catch {
+    tent = null
+  }
   const tips = await env.DB.prepare('SELECT * FROM tips ORDER BY id DESC LIMIT 200').all()
   // Wandelingen zijn van degene die ze importeerde; de ander ziet ze niet.
   const walks = await env.DB.prepare('SELECT * FROM walks WHERE user_id = ? ORDER BY started_at DESC LIMIT 60')
@@ -423,6 +431,8 @@ async function getState(env, user) {
       news: (news.results || []).map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 })),
       newsAlerts: (alerts.results || []).map((a) => ({ ...a, isNew: Number(a.id) > lastSeenAlert })),
       joinCode: JOIN_CODE,
+      // De tent: één punt voor jullie samen, of null als hij nog niet is vastgelegd.
+      tent,
       mapCalibration: await mapCalibration(env),
       serverTime: now(),
     },
@@ -472,6 +482,33 @@ async function setHere(env, user, data) {
   }
   await env.DB.prepare('UPDATE users SET here = ? WHERE id = ?').bind(raw || null, user.sub).run()
   return json({ ok: true, here: raw || null })
+}
+
+// De tent: één gedeeld punt op de camping, vastgelegd met een gps-meting. Jullie
+// slapen in dezelfde tent, dus één punt voor allebei; de laatste vastlegging
+// wint. De nauwkeurigheid gaat mee naar de app, zodat die eerlijk kan zijn over
+// "binnen 5 meter" in plaats van te doen alsof een meting van 40 m exact is.
+async function setTent(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  if (data && data.remove) {
+    await setSetting(env, 'tent', '')
+    return json({ ok: true, tent: null })
+  }
+
+  const lat = Number(data.lat)
+  const lon = Number(data.lon)
+  const accuracy = Number(data.accuracy)
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) return json({ error: 'Onbekende plek' }, 400)
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return json({ error: 'Onbekende plek' }, 400)
+  if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 200) {
+    return json({ error: 'De gps-meting is te onnauwkeurig om de tent vast te leggen' }, 400)
+  }
+
+  const tent = { lat, lon, accuracy: Math.ceil(accuracy), by: user.sub, updated_at: now() }
+  await setSetting(env, 'tent', JSON.stringify(tent))
+  return json({ ok: true, tent })
 }
 
 async function rate(env, user, data) {

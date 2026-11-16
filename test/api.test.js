@@ -744,3 +744,38 @@ test('waar je staat is per account, en de camping telt als plek', async () => {
   assert.equal(row.meters, 850)
   assert.equal(row.source, 'zelf')
 })
+
+test('de tent is één gedeeld punt, met de nauwkeurigheid erbij', async () => {
+  assert.equal((await state('u1')).tent, null, 'zonder vastlegging geen tent')
+
+  const saved = await call('/api/tent', {
+    user: 'u1',
+    method: 'POST',
+    body: { lat: 52.50312, lon: 5.30123, accuracy: 7.4 },
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.data.tent.accuracy, 8, 'nauwkeurigheid naar boven afgerond')
+  assert.equal(saved.data.tent.by, 'u1')
+  assert.ok(!Number.isNaN(Date.parse(saved.data.tent.updated_at)))
+
+  // Guusje ziet dezelfde tent: jullie slapen er samen in.
+  const shared = await state('u2')
+  assert.equal(shared.tent.lat, 52.50312)
+  assert.equal(shared.tent.lon, 5.30123)
+
+  // Te onnauwkeurig of onzin: geen tent, en de oude blijft staan.
+  const rough = await call('/api/tent', { user: 'u2', method: 'POST', body: { lat: 52.5, lon: 5.3, accuracy: 400 } })
+  assert.equal(rough.status, 400, 'een meting van 400 m legt geen tent vast')
+  const broken = await call('/api/tent', { user: 'u2', method: 'POST', body: { lat: 'hier', lon: 5.3, accuracy: 10 } })
+  assert.equal(broken.status, 400)
+  assert.equal((await state('u1')).tent.lat, 52.50312, 'de oude tent blijft staan')
+
+  // De laatste vastlegging wint: Guusje kan hem bijstellen.
+  const moved = await call('/api/tent', { user: 'u2', method: 'POST', body: { lat: 52.5032, lon: 5.3013, accuracy: 5 } })
+  assert.equal(moved.status, 200)
+  assert.equal((await state('u1')).tent.by, 'u2')
+
+  const cleared = await call('/api/tent', { user: 'u1', method: 'POST', body: { remove: true } })
+  assert.equal(cleared.status, 200)
+  assert.equal((await state('u1')).tent, null, 'wissen kan ook')
+})

@@ -74,6 +74,31 @@ export function straightLineMeters(a, b) {
   return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(h))))
 }
 
+// De tent terugvinden: binnen deze straal sta je er volgens de app.
+export const TENT_RADIUS = 5
+
+// Hoe ver is de tent, en mag je zeggen dat je er bent? De afstand is
+// hemelsbreed en de gps liegt er een paar meter naast, dus bij een magere
+// meting zeggen we niet harder "je bent er" dan we weten.
+export function tentState({ tent, fix, previousMeters = null, radius = TENT_RADIUS }) {
+  if (!tent) return { kind: 'no-tent' }
+  if (!fix) return { kind: 'no-fix' }
+  const meters = straightLineMeters(tent, fix)
+  if (meters == null) return { kind: 'no-fix' }
+  const accuracy = Math.max(Number(fix.accuracy) || 0, Number(tent.accuracy) || 0)
+  // Binnen een meter of één verandering van richting is geen beweging.
+  const trend =
+    previousMeters == null
+      ? null
+      : meters < Number(previousMeters) - 1
+        ? 'closer'
+        : meters > Number(previousMeters) + 1
+          ? 'farther'
+          : 'same'
+  const certain = accuracy <= radius * 2
+  return { kind: meters <= radius ? 'here' : 'near', meters, accuracy, certain, trend, radius }
+}
+
 // Een nieuwe meting weegt mee naar hoe nauwkeurig hij is; een meting van 8 m
 // telt dus veel zwaarder dan een van 80 m. De onzekerheid van het gemiddelde
 // wordt nooit beter dan 60% van de beste losse meting: herhaalde metingen op

@@ -2167,5 +2167,11 @@ textarea.notitie {
 /* Uitslag van een gps-check-in: klein en zonder nadruk, het is bijzaak naast de tijd. */
 .walk-fix { margin: 2px 0 0; font-size: 12px; }
 
+/* De tent terugvinden: één regel met de afstand. Geen beoordelingskleur — die
+   betekent in deze app altijd iets over een optreden. */
+.tent-find { margin: 8px 0 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tent-find .hint { font-weight: 400; }
+.tent-find.here { font-size: 15px; font-weight: 600; }
+
 /* Strava-import: het bestandsveld hoort bij de rest van de kaart. */
 .walk-import input[type="file"] { width: 100%; margin-bottom: 8px; }

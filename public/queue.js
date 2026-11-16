@@ -53,6 +53,11 @@ export function routeOp(payload) {
   return { key: `route:${id}`, type: 'route', url: '/api/route', payload }
 }
 
+// De tent vastleggen of wissen. Eén regel: de laatste vastlegging telt.
+export function tentOp(payload) {
+  return { key: 'tent', type: 'tent', url: '/api/tent', payload: payload || {} }
+}
+
 // Waar je staat, per account. Eén regel: de laatste keuze telt.
 export function hereOp(here) {
   return { key: 'here', type: 'here', url: '/api/here', payload: { here: here || '' } }

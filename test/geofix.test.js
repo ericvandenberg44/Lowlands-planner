@@ -9,6 +9,7 @@ import {
   mergePointStore,
   readFix,
   straightLineMeters,
+  tentState,
 } from '../public/geofix.js'
 
 const position = (lat, lon, accuracy, timestamp = 1_760_000_000_000) => ({
@@ -146,4 +147,45 @@ test('een check-in levert nooit een looptijd of wandelafstand op', () => {
   const point = mergeFix(null, { lat: 52.5, lon: 5.3, accuracy: 10, at: 1000 }).point
   assert.deepEqual(Object.keys(point).sort(), ['accuracy', 'best', 'fixes', 'lat', 'lon', 'updatedAt'])
   assert.equal(straightLineMeters(point, point), 0)
+})
+
+test('de tent vind je terug binnen vijf meter, en niet harder dan de gps weet', () => {
+  const tent = { lat: 52.5, lon: 5.3, accuracy: 8 }
+  // Ongeveer 3,3 m verderop: binnen de straal.
+  const close = tentState({ tent, fix: { lat: 52.50003, lon: 5.3, accuracy: 6 } })
+  assert.equal(close.kind, 'here')
+  assert.equal(close.certain, true, 'met een goede meting mag je zeggen dat je er bent')
+  assert.ok(close.meters <= 5)
+
+  // Ongeveer 11 m verderop: nog lopen.
+  const further = tentState({ tent, fix: { lat: 52.5001, lon: 5.3, accuracy: 6 } })
+  assert.equal(further.kind, 'near')
+  assert.ok(further.meters > 5 && further.meters < 20)
+
+  // Binnen de straal maar met een slechte meting: wel melden, niet stellig.
+  const vague = tentState({ tent, fix: { lat: 52.50003, lon: 5.3, accuracy: 40 } })
+  assert.equal(vague.kind, 'here')
+  assert.equal(vague.certain, false, 'bij een meting van 40 m weet je niet of je er echt staat')
+  assert.equal(vague.accuracy, 40, 'de slechtste van de twee telt')
+
+  // De tent zelf is ook maar zo nauwkeurig als hij is vastgelegd.
+  const roughTent = tentState({ tent: { ...tent, accuracy: 30 }, fix: { lat: 52.50003, lon: 5.3, accuracy: 6 } })
+  assert.equal(roughTent.certain, false)
+  assert.equal(roughTent.accuracy, 30)
+})
+
+test('onderweg naar de tent zie je of je dichterbij komt', () => {
+  const tent = { lat: 52.5, lon: 5.3, accuracy: 8 }
+  const at = (lat, accuracy = 8) => ({ lat, lon: 5.3, accuracy })
+  const first = tentState({ tent, fix: at(52.502) })
+  const second = tentState({ tent, fix: at(52.5012), previousMeters: first.meters })
+  assert.equal(second.trend, 'closer')
+  const third = tentState({ tent, fix: at(52.5018), previousMeters: second.meters })
+  assert.equal(third.trend, 'farther')
+  const still = tentState({ tent, fix: at(52.5012), previousMeters: second.meters })
+  assert.equal(still.trend, 'same')
+
+  // Zonder tent of zonder meting geen afstand, en geen verzonnen getal.
+  assert.deepEqual(tentState({ tent: null, fix: at(52.5) }), { kind: 'no-tent' })
+  assert.deepEqual(tentState({ tent, fix: null }), { kind: 'no-fix' })
 })

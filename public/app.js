@@ -7,6 +7,7 @@ import {
   queueSummary,
   routeOp,
   shouldRetry,
+  tentOp,
   upsertOp,
   walkOp,
   walkRemoveOp,
@@ -15,7 +16,15 @@ import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { parseGpx } from './gpx.js'
-import { accuracyText, GEO_POINTS_KEY, mergePointStore, readFix, straightLineMeters } from './geofix.js'
+import {
+  accuracyText,
+  GEO_POINTS_KEY,
+  mergePointStore,
+  readFix,
+  straightLineMeters,
+  tentState,
+  TENT_RADIUS,
+} from './geofix.js'
 import {
   clockText,
   measuredMinutes,
@@ -151,6 +160,8 @@ const state = {
   queue: [],
   walk: null,
   walkFix: {},
+  tentBusy: null,
+  tentFind: null,
   geoPoints: {},
   walkConfirm: null,
   gpx: null,
@@ -565,6 +576,7 @@ function dashboardView() {
     ${nieuwsView()}
     ${liveCard()}
     ${hereCard()}
+    ${tentCard()}
     ${tipsCard()}
     <div class="stat-strip">
       <span><b>${favs.length}</b> Favorieten</span>
@@ -611,6 +623,106 @@ function liveCard() {
         : ''
     }
   </div>`
+}
+
+// Eén gps-meting voor iets anders dan de loopklok. De tijd telt hier niet; het
+// gaat om de plek, dus we vragen één fix en laten de app gewoon doorwerken.
+function requestFix(callback) {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    callback(null, 'unavailable')
+    return
+  }
+  navigator.geolocation.getCurrentPosition(
+    (position) => callback(readFix(position), null),
+    (error) => callback(null, error && error.code === 1 ? 'denied' : 'failed'),
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+  )
+}
+
+// De tent terugvinden: één gedeeld punt op de camping. Binnen 5 meter zegt de
+// app dat je er staat — en als de meting daar te grof voor is, zegt hij dat
+// erbij in plaats van te doen alsof het klopt.
+function tentCard() {
+  const tent = state.data.tent
+  const busy = state.tentBusy
+  const find = state.tentFind
+
+  if (!tent) {
+    return `<div class="card tent-card" style="margin-top:12px">
+      <span class="label" style="margin-top:0">Onze tent</span>
+      <p class="hint" style="margin:0 0 8px">Leg de tent één keer vast als je er staat. De app onthoudt de plek, zodat je hem later terugvindt — ook zonder bereik.</p>
+      <button class="btn" data-act="tent-save"${busy ? ' disabled' : ''}>${busy === 'save' ? 'gps zoeken…' : 'Leg de tent vast'}</button>
+      ${
+        busy === 'denied'
+          ? '<p class="hint" style="margin:6px 0 0">Zonder toestemming voor locatie kan de app de tent niet vastleggen. Zet locatie aan voor deze app en probeer opnieuw.</p>'
+          : busy === 'failed' || busy === 'unavailable'
+            ? '<p class="hint" style="margin:6px 0 0">Geen bruikbare gps-meting. Probeer het opnieuw in de open lucht.</p>'
+            : ''
+      }
+    </div>`
+  }
+
+  let result = ''
+  if (find && find.kind === 'here') {
+    result = find.certain
+      ? '<div class="tent-find here">Je staat bij de tent.</div>'
+      : `<div class="tent-find here">Je bent binnen ${TENT_RADIUS} m van de tent, maar de meting is ${esc(
+          accuracyText(find.accuracy),
+        )} — kijk even rond.</div>`
+  } else if (find && find.kind === 'near') {
+    const trend =
+      find.trend === 'closer' ? ' · je komt dichterbij' : find.trend === 'farther' ? ' · je loopt ervandaan' : ''
+    result = `<div class="tent-find">Nog <b>${find.meters} m</b>${trend} <span class="hint">(${esc(
+      accuracyText(find.accuracy),
+    )})</span></div>`
+  } else if (find) {
+    result =
+      '<p class="hint" style="margin:6px 0 0">Geen bruikbare gps-meting. Probeer het opnieuw, of loop een stukje naar open lucht.</p>'
+  }
+
+  return `<div class="card tent-card" style="margin-top:12px">
+    <span class="label" style="margin-top:0">Onze tent</span>
+    <p class="hint" style="margin:0">Vastgelegd ${esc(shortDate(tent.updated_at))} · ${esc(accuracyText(tent.accuracy))}${
+      tent.pending ? ' · nog niet verzonden' : ''
+    }</p>
+    ${result}
+    <div class="filter-row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn" data-act="tent-find"${busy ? ' disabled' : ''}>${
+        busy === 'find' ? 'gps zoeken…' : find ? 'Opnieuw meten' : 'Zoek de tent'
+      }</button>
+      <button class="btn ghost" data-act="tent-save"${busy ? ' disabled' : ''}>Opnieuw vastleggen</button>
+      <button class="btn ghost" data-act="tent-remove">Wissen</button>
+    </div>
+    ${
+      Number(tent.accuracy) > 20
+        ? '<p class="hint" style="margin:6px 0 0">De tent is met een onnauwkeurige meting vastgelegd. Leg hem opnieuw vast als je er staat, dan wordt het punt scherper.</p>'
+        : ''
+    }
+  </div>`
+}
+
+async function saveTent(fix) {
+  const payload = { lat: fix.lat, lon: fix.lon, accuracy: fix.accuracy }
+  const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/tent', payload)
+  if (res && res.error) {
+    if (!shouldRetry(res)) {
+      state.tentBusy = null
+      render({ keepScroll: true })
+      return toast(res.error)
+    }
+    // Zonder bereik onthouden we hem lokaal en gaat hij mee zodra het kan.
+    state.data.tent = { ...payload, updated_at: new Date().toISOString(), pending: true }
+    state.tentBusy = null
+    state.tentFind = null
+    enqueue(tentOp(payload))
+    return toast('Geen bereik — de tent gaat mee zodra er verbinding is')
+  }
+  state.data.tent = res.tent
+  state.tentBusy = null
+  state.tentFind = null
+  await fetchState(true)
+  render({ keepScroll: true })
+  return toast(`Tent vastgelegd · ${accuracyText(fix.accuracy)}`)
 }
 
 // Waar sta je: bij een podium of op de camping. Eén keuze per account, zodat
@@ -3155,6 +3267,44 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'tent-save' || act === 'tent-find') {
+    const mode = act === 'tent-save' ? 'save' : 'find'
+    state.tentBusy = mode
+    render({ keepScroll: true })
+    requestFix((fix, problem) => {
+      if (!fix) {
+        state.tentBusy = problem || 'failed'
+        if (mode === 'find') state.tentFind = { kind: 'no-fix' }
+        render({ keepScroll: true })
+        return
+      }
+      if (mode === 'find') {
+        const previous = state.tentFind && state.tentFind.meters
+        state.tentFind = tentState({ tent: state.data.tent, fix, previousMeters: previous })
+        state.tentBusy = null
+        render({ keepScroll: true })
+        return
+      }
+      saveTent(fix)
+    })
+    return
+  }
+
+  if (act === 'tent-remove') {
+    state.tentFind = null
+    const res = withoutNetwork() ? { error: 'Geen verbinding' } : await post('/api/tent', { remove: true })
+    if (res && res.error) {
+      if (!shouldRetry(res)) return toast(res.error)
+      state.data.tent = null
+      enqueue(tentOp({ remove: true }))
+      return toast('Geen bereik — wissen gaat mee zodra er verbinding is')
+    }
+    state.data.tent = null
+    await fetchState(true)
+    render({ keepScroll: true })
+    return toast('Tent gewist')
+  }
+
   if (act === 'here-save') {
     const raw = (document.getElementById('here-choice') || {}).value || ''
     const here = raw === 'camping' ? 'camping' : String(raw)
@@ -3609,6 +3759,9 @@ function applyQueueToState() {
     state.data.walks = (state.data.walks || []).filter((w) => !w.pending).concat(pending)
   }
   for (const op of state.queue) {
+    if (op.type === 'tent') {
+      state.data.tent = op.payload && op.payload.remove ? null : { ...op.payload, pending: true }
+    }
     if (op.type === 'here' && state.data.me) {
       state.data.me.here = op.payload.here || null
     }
