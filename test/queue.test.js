@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { dropOp, queueSummary, shouldRetry, upsertOp } from '../public/queue.js'
 
 test('de wachtrij houdt één regel per act bij en de laatste invoer wint', () => {
@@ -27,6 +28,18 @@ test('opnieuw proberen alleen zonder bereik of bij een serverstoring', () => {
   assert.equal(shouldRetry({ error: 'Niet ingelogd' }), false)
   assert.equal(shouldRetry({ error: 'Geen toegang' }), false)
   assert.equal(shouldRetry({ ok: true }), false)
+})
+
+test('de wachtrij-sleutel staat klaar voordat de startcode hem leest', () => {
+  // Deze fout sloop er één keer in: de sleutel stond onderaan het bestand, waardoor
+  // loadQueue() bij het starten een TDZ-fout kreeg, die in de try/catch als "lege
+  // wachtrij" werd opgevat. Na een herstart verdween daardoor de teller.
+  const src = readFileSync('public/app.js', 'utf8')
+  const key = src.indexOf("const QUEUE_KEY = 'll27:queue'")
+  const boot = src.indexOf('state.queue = loadQueue()')
+  assert.ok(key > -1, 'QUEUE_KEY staat in app.js')
+  assert.ok(boot > -1, 'de startcode leest de wachtrij')
+  assert.ok(key < boot, 'QUEUE_KEY moet vóór de startcode staan')
 })
 
 test('de teller splitst de wachtrij naar soort', () => {

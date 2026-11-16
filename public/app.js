@@ -5,6 +5,11 @@ import { leavePlan, routeMetersBetween, travelMinutes } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 
+// De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
+// sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
+// het bestand is uitgevoerd.
+const QUEUE_KEY = 'll27:queue'
+
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
   { score: 4, label: 'Heel graag', color: '#22c55e' },
@@ -2988,8 +2993,6 @@ document.addEventListener('change', (event) => {
 })
 
 /* --------------------------- offline-wachtrij ----------------------------- */
-
-const QUEUE_KEY = 'll27:queue'
 
 function loadQueue() {
   try {
