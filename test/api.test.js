@@ -285,6 +285,22 @@ test('nieuws staat op datum gesorteerd met de nieuwste bovenaan', async () => {
   )
 })
 
+test('een nieuwe nieuwsseed komt meteen binnen, zonder herstart', async () => {
+  const db = await mf.getD1Database('DB')
+  const seeded = (await state('u1')).news.find((n) => n.published_at === '2026-11-11')
+  assert.ok(seeded, 'de nieuwsseed staat erin')
+
+  // Doe alsof de database nog op de vorige seedversie staat met een ontbrekend
+  // bericht: de volgende staat-aanvraag hoort dat zelf te herstellen.
+  await db.prepare('DELETE FROM news WHERE id = ?').bind(seeded.id).run()
+  await db.prepare("UPDATE settings SET value = '2026.1' WHERE key = 'seed_news_version'").run()
+
+  const again = await state('u1')
+  assert.ok(again.news.some((n) => n.id === seeded.id), 'het ontbrekende bericht is teruggezet')
+  const version = await db.prepare("SELECT value FROM settings WHERE key = 'seed_news_version'").first()
+  assert.equal(version.value, '2026.2')
+})
+
 test('een belangrijk nieuwtje waarschuwt de ander, niet jezelf', async () => {
   const added = await call('/api/news', {
     user: 'u1',

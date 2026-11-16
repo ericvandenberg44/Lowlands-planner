@@ -9,6 +9,7 @@ import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePositi
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
+import { FEED_URL, dutchDate, lowlandsItems, newsIdFor, rumorTitle } from './news-feed.js'
 
 // Twee edities in dezelfde omgeving: 2026 om mee te oefenen, 2027 voor het echte werk.
 const EDITIONS = {
@@ -236,38 +237,43 @@ function ensureSchema(env) {
       `UPDATE acts SET kind = 'onbekend' WHERE kind IS NULL OR kind NOT IN ('muziek', 'comedie', 'wetenschap', 'theater-dans', 'film', 'kunst', 'specials', 'talks', 'literatuur', 'onbekend')`,
     ).run()
 
-    // Nieuws en geruchten met bron en publicatiedatum. Bijwerken op id, zodat een
-    // correctie in de tekst de vlag "belangrijk" van de gebruikers niet wist.
-    const newsVersion = await setting(env, 'seed_news_version')
-    if (newsVersion !== SEED_NEWS_VERSION) {
-      const stamp = now()
-      const statements = SEED_NEWS.map((item) =>
-        env.DB.prepare(
-          `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
-           ON CONFLICT (id) DO UPDATE SET title = excluded.title, summary = excluded.summary, kind = excluded.kind,
-             published_at = excluded.published_at, source_url = excluded.source_url, source_label = excluded.source_label,
-             edition = excluded.edition`,
-        ).bind(
-          item.id,
-          item.title,
-          item.summary,
-          item.kind,
-          item.publishedAt,
-          item.sourceUrl,
-          item.sourceLabel || null,
-          item.edition || null,
-          stamp,
-        ),
-      )
-      await env.DB.batch(statements)
-      await setSetting(env, 'seed_news_version', SEED_NEWS_VERSION)
-    }
   })().catch((err) => {
     schemaReady = undefined
     throw err
   })
   return schemaReady
+}
+
+// Nieuws en geruchten met bron en publicatiedatum. Dit staat bewust niet in
+// ensureSchema: dat draait maar één keer per Worker-isolate, waardoor een
+// nieuwe deploy op een warme isolate pas laat zichtbaar werd. Eén settings-
+// lezing per staat-aanvraag is goedkoop genoeg om altijd bij te werken.
+// Bijwerken op id, zodat een correctie de vlag "belangrijk" niet wist.
+async function syncNewsSeed(env) {
+  const version = await setting(env, 'seed_news_version')
+  if (version === SEED_NEWS_VERSION) return
+  const stamp = now()
+  const statements = SEED_NEWS.map((item) =>
+    env.DB.prepare(
+      `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
+       ON CONFLICT (id) DO UPDATE SET title = excluded.title, summary = excluded.summary, kind = excluded.kind,
+         published_at = excluded.published_at, source_url = excluded.source_url, source_label = excluded.source_label,
+         edition = excluded.edition`,
+    ).bind(
+      item.id,
+      item.title,
+      item.summary,
+      item.kind,
+      item.publishedAt,
+      item.sourceUrl,
+      item.sourceLabel || null,
+      item.edition || null,
+      stamp,
+    ),
+  )
+  await env.DB.batch(statements)
+  await setSetting(env, 'seed_news_version', SEED_NEWS_VERSION)
 }
 
 /* ---------------------------------- api ----------------------------------- */
@@ -306,6 +312,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/news' && request.method === 'POST') return await addNews(env, user, await body(request))
     if (path === '/api/news/important' && request.method === 'POST') return await flagNews(env, user, await body(request))
     if (path === '/api/news/seen' && request.method === 'POST') return await markNewsSeen(env, user, await body(request))
+    if (path === '/api/news/refresh' && request.method === 'POST') return await refreshNews(env)
     if (path === '/api/export' && request.method === 'GET') return await exportAll(env)
     return json({ error: 'Not found' }, 404)
   } catch (err) {
@@ -316,6 +323,7 @@ async function handleApi(request, env, url, signedIn) {
 }
 
 async function getState(env, user) {
+  await syncNewsSeed(env)
   const me = await env.DB.prepare('SELECT id, name, last_seen_change, last_seen_alert FROM users WHERE id = ?')
     .bind(user.sub)
     .first()
@@ -933,6 +941,55 @@ async function exportAll(env) {
 }
 
 /* ------------------------------ nieuws & geruchten ------------------------- */
+
+// Nieuwe berichten ophalen bij de nieuwsbron en alleen wat Lowlands in de titel
+// noemt bewaren, met de echte publicatiedatum en link. Zo doet de knop Ververs
+// echt iets: hij laadt niet dezelfde lijst opnieuw, maar kijkt of er iets bij is.
+async function refreshNews(env) {
+  await syncNewsSeed(env)
+  let items = []
+  let error = null
+  try {
+    const res = await fetch(FEED_URL, { headers: { accept: 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8' } })
+    if (!res.ok) throw new Error('feed ' + res.status)
+    items = lowlandsItems(await res.text())
+  } catch {
+    error = 'De nieuwsbron is niet bereikbaar'
+  }
+
+  const existing = await env.DB.prepare('SELECT id, source_url FROM news').all()
+  const known = new Set()
+  for (const row of existing.results || []) {
+    if (row.id) known.add(row.id)
+    if (row.source_url) known.add(row.source_url)
+  }
+
+  const stamp = now()
+  let added = 0
+  for (const item of items) {
+    const id = newsIdFor(item.link)
+    if (known.has(id) || known.has(item.link)) continue
+    await env.DB.prepare(
+      `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, important, flagged_by, flagged_at, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL, 'feed', ?)`,
+    )
+      .bind(
+        id,
+        item.title.slice(0, 160),
+        item.summary || null,
+        rumorTitle(item.title) ? 'gerucht' : 'nieuws',
+        item.publishedAt,
+        item.link,
+        `Festileaks, ${dutchDate(item.publishedAt)}`,
+        stamp,
+      )
+      .run()
+    known.add(id)
+    added += 1
+  }
+
+  return json({ ok: true, checked: items.length, added, error })
+}
 
 // Nieuws toevoegen: titel is verplicht, een bron mag leeg zijn maar wordt dan ook
 // niet als link getoond. Alleen http(s)-links, zodat er geen javascript: in de app komt.

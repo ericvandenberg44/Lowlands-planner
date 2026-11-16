@@ -2769,8 +2769,16 @@ document.addEventListener('click', async (event) => {
   }
 
   if (act === 'news-refresh') {
+    // Eerst echt kijken of de nieuwsbron iets nieuws over Lowlands heeft, en dan
+    // de gedeelde staat verversen (wat de ander toevoegde zie je dan ook).
+    const res = await post('/api/news/refresh', {})
     await fetchState(true)
-    toast(state.offline ? 'Geen verbinding — je ziet het laatst opgehaalde nieuws' : 'Nieuws bijgewerkt')
+    if (!res) return toast('Vernieuwen mislukt')
+    if (res.added) return toast(`${res.added} nieuw bericht${res.added === 1 ? '' : 'en'} opgehaald`)
+    if (res.error) return toast(res.error)
+    if (state.offline) return toast('Geen verbinding — je ziet het laatst opgehaalde nieuws')
+    const seen = res.checked ? ` (${res.checked} berichten bekeken)` : ''
+    toast(`Geen nieuw Lowlands-nieuws bij de bron${seen}`)
     return
   }
 
