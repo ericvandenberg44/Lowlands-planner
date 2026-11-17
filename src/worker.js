@@ -5,7 +5,7 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
 import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
-import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION } from './seed-candidates.js'
+import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION, FORUM_THREAD } from './seed-candidates.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 import { measureSource, medianMeters } from './route-stats.js'
@@ -251,6 +251,11 @@ function ensureSchema(env) {
            VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
         )
           .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
+          .run()
+        // Stond er nog het hele topic als bron, dan komt nu de post waar de naam
+        // staat. Een zelf aangepaste bron blijft staan.
+        await env.DB.prepare('UPDATE acts SET source_url = ? WHERE id = ? AND source_url = ?')
+          .bind(act.source, act.id, FORUM_THREAD)
           .run()
       }
       await setSetting(env, 'seed_candidates_version', SEED_CANDIDATES_VERSION)

@@ -99,6 +99,12 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
     'geen dag, tijd of podium verzonnen voor een kandidaat',
   )
   assert.ok(data.acts.every((a) => a.source_url), 'elke kandidaat heeft een bron')
+  assert.ok(
+    data.acts
+      .filter((a) => a.status === 'speculation')
+      .every((a) => /^https:\/\/forum\.festileaks\.com\/posts\/\d+\/$/.test(a.source_url)),
+    'een speculatie wijst de post aan waar de naam staat, niet het hele topic',
+  )
   assert.equal(data.changes.length, 0)
   assert.deepEqual(
     data.edition.options.map((o) => o.id),
