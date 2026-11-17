@@ -7,3 +7,8 @@ dist/
 .freebuff/
 scripts/.cache/
 test/.test-worker.js
+
+# Screenshots van onderweg en losse bestanden die niet in de repo horen.
+/*.png
+public/program-changes.js
+test/program-changes.test.js
