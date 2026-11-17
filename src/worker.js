@@ -5,6 +5,7 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
 import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
+import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION } from './seed-candidates.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 import { measureSource, medianMeters } from './route-stats.js'
@@ -66,56 +67,6 @@ const JOIN_CODE = 'biddinghuizen2027'
 // De vaste plekken (camping, tent, ingang) zijn geen podium maar wel plekken
 // waar je kunt staan; hun afstanden horen in dezelfde routes-tabel.
 // Zie public/places.js: de app gebruikt dezelfde ids en namen.
-
-// Kandidaten voor 2027, zonder dag of tijd. De vier uit het weekrapport zijn een
-// GERUCHT (media meldden ze in verband met Lowlands); de zes daaronder zijn
-// SPECULATIE uit het Festileaks-topic over Lowlands 2027, waar fans namen noemen
-// omdat er een nieuw album of een tour aankomt. Allemaal nadrukkelijk niet
-// bevestigd — de app verzint er geen dag, tijd of podium bij.
-const FORUM_2027 = 'https://forum.festileaks.com/threads/lowlands-2027.4338/'
-
-const SEED_ACTS = [
-  {
-    id: 'rumor-aguilera',
-    name: 'Christina Aguilera',
-    genre: 'pop / r&b',
-    country: 'VS',
-    status: 'rumor',
-    source: 'https://festileaks.com/2026/11/christina-aguilera-naar-pools-festival-in-augustus-kanshebber-lowlands-2027/',
-  },
-  {
-    id: 'rumor-tovelo',
-    name: 'Tove Lo',
-    genre: 'elektropop',
-    country: 'Zweden',
-    status: 'rumor',
-    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
-  },
-  {
-    id: 'rumor-kushner',
-    name: 'David Kushner',
-    genre: 'indie folk',
-    country: 'VS',
-    status: 'rumor',
-    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
-  },
-  {
-    id: 'rumor-katseye',
-    name: 'KATSEYE',
-    genre: 'pop',
-    country: 'internationaal',
-    status: 'rumor',
-    source: 'https://kulturalnemedia.pl/muzyka/christina-aguilera-tove-lo-i-david-kushner-na-orange-warsaw-festival-2027/',
-  },
-  // Speculatie uit het forum: een nieuw album of een tour is het haakje, geen
-  // bevestiging. Daarom 'speculation' en niet 'rumor'.
-  { id: 'spec-bicep', name: 'BICEP', genre: 'elektronisch', country: 'Verenigd Koninkrijk', status: 'speculation', source: FORUM_2027 },
-  { id: 'spec-opposites', name: 'The Opposites', genre: 'nederhop', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
-  { id: 'spec-warondrugs', name: 'The War on Drugs', genre: 'indie rock', country: 'VS', status: 'speculation', source: FORUM_2027 },
-  { id: 'spec-froukje', name: 'Froukje', genre: 'nederpop', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
-  { id: 'spec-destaat', name: 'De Staat', genre: 'rock', country: 'Nederland', status: 'speculation', source: FORUM_2027 },
-  { id: 'spec-nothingbutthieves', name: 'Nothing But Thieves', genre: 'rock', country: 'Verenigd Koninkrijk', status: 'speculation', source: FORUM_2027 },
-]
 
 let auth
 let app
@@ -287,15 +238,20 @@ function ensureSchema(env) {
       await setSetting(env, 'seed_routes_version', SEED_ROUTES_VERSION)
     }
 
-    // Kandidaten voor 2027: op vaste id, dus een nieuwe kandidaat komt er ook bij
-    // als de editie al bestaat. Wat er al staat blijft ongemoeid.
-    for (const act of SEED_ACTS) {
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
-         VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
-      )
-        .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
-        .run()
+    // Kandidaten voor 2027, één keer per versie (zoals de oefenstand en de
+    // routes). Daarna zijn het gewone rijen: wat jullie weghalen komt niet terug,
+    // en een nieuwe kandidaat vraagt een nieuwe SEED_CANDIDATES_VERSION.
+    const candidateVersion = await setting(env, 'seed_candidates_version')
+    if (candidateVersion !== SEED_CANDIDATES_VERSION) {
+      for (const act of SEED_CANDIDATES) {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
+           VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
+        )
+          .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
+          .run()
+      }
+      await setSetting(env, 'seed_candidates_version', SEED_CANDIDATES_VERSION)
     }
 
     // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).

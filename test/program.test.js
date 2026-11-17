@@ -105,8 +105,13 @@ test('aanvullen laat acts buiten de import met rust', () => {
   assert.equal(diff.changes.length, 1)
 })
 
-test('gerucht-kandidaten zonder datum worden niet als afgelast gezien', () => {
-  const existing = [{ id: 'rumor-aguilera', name: 'Christina Aguilera', day: null, cancelled: 0 }]
+test('kandidaten zonder datum worden niet als afgelast gezien', () => {
+  // De id zegt er niets over: het is de status die bepaalt of iets een kandidaat
+  // is, ook voor een naam die jullie zelf hebben geïmporteerd.
+  const existing = [
+    { id: 'rumor-aguilera', name: 'Christina Aguilera', day: null, cancelled: 0, status: 'rumor' },
+    { id: 'act-999', name: 'Zelf Ingevoerd', day: null, cancelled: 0, status: 'speculation' },
+  ]
   const diff = diffProgram(existing, [], { mode: 'replace' })
   assert.equal(diff.removed.length, 0)
   assert.equal(diff.changes.length, 0)

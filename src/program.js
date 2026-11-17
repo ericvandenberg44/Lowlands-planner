@@ -1,4 +1,6 @@
 // Pure logica voor het inlezen van de programmering en het berekenen van wijzigingen.
+import { isUnconfirmedStatus } from '../public/act-status.js'
+
 export const STAGES = [
   ['alpha', 'Alpha', 1, 'main'],
   ['bravo', 'Bravo', 2, 'main'],
@@ -275,7 +277,9 @@ export function diffProgram(existing, rows, options = {}) {
   }
 
   const removed =
-    mode === 'replace' ? existing.filter((act) => !seen.has(act.id) && Number(act.cancelled) !== 1 && !isSeed(act)) : []
+    mode === 'replace'
+      ? existing.filter((act) => !seen.has(act.id) && Number(act.cancelled) !== 1 && !isCandidate(act))
+      : []
   for (const act of removed) {
     changes.push({
       actId: act.id,
@@ -288,14 +292,11 @@ export function diffProgram(existing, rows, options = {}) {
   return { added, updated, removed, changes }
 }
 
-// Kandidaten met een vaste seed-id en zonder dag horen niet bij de programmering.
-// "Vervangen" slaat ze daarom over: een forumwens mag nooit als "afgelast" in de
-// lijst eindigen alleen omdat hij in een nieuwe import niet voorkomt.
-const CANDIDATE_PREFIXES = ['rumor-', 'spec-']
-
-function isSeed(act) {
-  const id = String(act.id || '')
-  return act.day == null && CANDIDATE_PREFIXES.some((prefix) => id.startsWith(prefix))
+// Een kandidaat is geen programmering: "Vervangen" beschrijft het schema, dus een
+// gerucht of speculatie die er niet in staat is niet afgelast maar gewoon nog
+// niet bevestigd. De lijst met zulke statussen staat in public/act-status.js.
+function isCandidate(act) {
+  return isUnconfirmedStatus(act.status)
 }
 
 export function normalize(value) {
