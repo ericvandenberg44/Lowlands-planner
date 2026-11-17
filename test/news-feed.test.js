@@ -4,7 +4,6 @@ import {
   aboutPastEdition,
   dutchDate,
   FEED_URLS,
-  FESTIVALFANS_TAG_URL,
   feedItems,
   lowlandsItems,
   newsIdFor,
@@ -430,7 +429,7 @@ test('de sitemap levert de officiële updates met hun echte lastmod-datum', () =
 test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   assert.deepEqual(
     SOURCES.map((source) => source.name),
-    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo', 'NU.nl', 'Festival Fans', 'jfk.nl'],
+    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo', 'NU.nl', 'jfk.nl'],
   )
   assert.deepEqual(SOURCES.filter((source) => source.official).map((source) => source.name), ['lowlands.nl'], 'alleen de eigen site is officieel')
   const festileaks = SOURCES.find((source) => source.name === 'Festileaks')
@@ -438,7 +437,6 @@ test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   // Twee bronnen met een eigen Lowlands-feed, allebei met een eigen naam in de
   // bronregel zodat je bij elk bericht ziet waar het vandaan komt.
   assert.deepEqual(SOURCES.find((source) => source.name === 'NU.nl').urls, [NU_LOWLANDS_FEED_URL])
-  assert.deepEqual(SOURCES.find((source) => source.name === 'Festival Fans').urls, [FESTIVALFANS_TAG_URL])
   // Alleen de Lowlands-tag: de hoofd-feed van jfk.nl gaat over auto's en horloges.
   assert.deepEqual(SOURCES.find((source) => source.name === 'jfk.nl').urls, [JFK_LOWLANDS_FEED_URL])
   assert.ok(SOURCES.every((source) => source.urls.every((url) => /^https:\/\//.test(url))))

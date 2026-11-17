@@ -43,12 +43,11 @@ export const LOWLANDS_MENTION = /\blowlands\b/i
 export const TICKETMASTER_ARTIST_URL = 'https://www.ticketmaster.nl/artist/lowlands-festival-tickets/877267'
 export const TICKETMASTER_EVENTS_URL =
   'https://www.ticketmaster.nl/api/search/events/artist/877267?countryCodes=NL&page=0&productStatuses=onsale,offsale,rescheduled&spanMultipleDays=no'
-// Twee bronnen die Lowlands niet als bijzaak in een algemene feed hebben:
-// NU.nl houdt een eigen dossier bij met een feed, Festival Fans een Lowlands-tag.
-// Allebei geven ze titel, link en publicatiedatum; elk bericht houdt zijn eigen
-// bronregel ("NU.nl, 23 augustus 2026"), zodat je ziet waar het vandaan komt.
+// NU.nl houdt een eigen dossier bij met een feed: titel, link en publicatiedatum,
+// en elk bericht houdt zijn eigen bronregel ("NU.nl, 23 augustus 2026"), zodat je
+// ziet waar het vandaan komt. Festival Fans stond hier ook, met zijn Lowlands-tag,
+// maar die plaatst sinds augustus 2023 niets meer en leverde dus nooit iets op.
 export const NU_LOWLANDS_FEED_URL = 'https://www.nu.nl/rss/lowlands-festival'
-export const FESTIVALFANS_TAG_URL = 'https://festivalfans.nl/tag/lowlands/feed/'
 // jfk.nl is een lifestylemagazine; alleen de Lowlands-tag gaat over het festival.
 export const JFK_LOWLANDS_FEED_URL = 'https://jfk.nl/tag/lowlands/feed/'
 export const OFFICIAL_UPDATES_URL = 'https://lowlands.nl/updates/'
@@ -68,7 +67,6 @@ export const SOURCES = [
     urls: ['https://www.festivalinfo.nl/rss/FestivalinfoNewsRSS.xml'],
   },
   { name: 'NU.nl', type: 'rss', official: false, urls: [NU_LOWLANDS_FEED_URL] },
-  { name: 'Festival Fans', type: 'rss', official: false, urls: [FESTIVALFANS_TAG_URL] },
   { name: 'jfk.nl', type: 'rss', official: false, urls: [JFK_LOWLANDS_FEED_URL] },
 ]
 
