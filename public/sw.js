@@ -1,6 +1,6 @@
 // Service worker: app-shell uit cache, API altijd live.
-const CACHE = 'll27-v102'
-const SHELL = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/walkclock.js', '/gpx.js', '/geofix.js', '/spots.js', '/tickets.js', '/ics.js', '/places.js', '/dayplan.js', '/day-timeline-view.js', '/weather.js', '/weather-card.js', '/weather-outfit.js', '/weather-chart.js', '/styles.css', '/manifest.webmanifest', '/logo.svg', '/icon-192.png', '/icon-180.png', '/artist-info.json', '/plattegrond-2026.jpg']
+const CACHE = 'll27-v103'
+const SHELL = ['/', '/index.html', '/app.js', '/queue.js', '/leave.js', '/calibration.js', '/act-status.js', '/packing.js', '/walkclock.js', '/gpx.js', '/geofix.js', '/spots.js', '/tickets.js', '/ics.js', '/places.js', '/dayplan.js', '/day-timeline-view.js', '/weather.js', '/weather-card.js', '/weather-outfit.js', '/weather-chart.js', '/styles.css', '/manifest.webmanifest', '/logo.svg', '/icon-192.png', '/icon-180.png', '/artist-info.json', '/plattegrond-2026.jpg']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

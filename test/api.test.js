@@ -1011,3 +1011,28 @@ test('alleen een kandidaat zonder dag kun je verbergen', async () => {
   const missing = await call('/api/candidate/hide', { user: 'u1', method: 'POST', body: { actId: 'bestaat-niet' } })
   assert.equal(missing.status, 404)
 })
+
+test('de paklijst komt mee in de stand en een vinkje blijft staan', async () => {
+  await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2027' } })
+  const before = await state('u1')
+  assert.ok(before.packing.length >= 90, 'de hele paklijst zit in de stand')
+  assert.ok(before.packing.every((row) => row.checked === 0 || row.checked === 1), 'alleen 0 of 1 als vinkje')
+  const item = before.packing.find((row) => row.checked === 0)
+
+  const res = await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id: item.id, checked: true } })
+  assert.equal(res.status, 200)
+  const row = (await state('u1')).packing.find((r) => r.id === item.id)
+  assert.equal(row.checked, 1, 'het vinkje staat')
+  assert.equal(row.checked_by, 'Eric', 'met de naam van wie het afvinkte')
+
+  const terug = await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id: item.id, checked: false } })
+  assert.equal(terug.status, 200)
+  const weer = (await state('u1')).packing.find((r) => r.id === item.id)
+  assert.equal(weer.checked, 0)
+  assert.equal(weer.checked_by, null, 'geen naam meer bij een leeg vakje')
+
+  const onbekend = await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id: 'bestaat-niet' } })
+  assert.equal(onbekend.status, 404)
+  const leeg = await call('/api/packing/check', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(leeg.status, 400)
+})

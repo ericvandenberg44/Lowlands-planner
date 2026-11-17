@@ -18,6 +18,7 @@ import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
 import { EXTRA_PLACES, TENT } from './places.js'
+import { PACKING_SOURCE } from './packing.js'
 import { dayTimelineHtml } from './day-timeline-view.js'
 import { walkDaySummary } from './dayplan.js'
 import { parseGpx } from './gpx.js'
@@ -869,6 +870,7 @@ function dashboardView() {
     ${liveCard()}
     ${hereCard()}
     ${tentCard()}
+    ${packingCard()}
     ${tipsCard()}
     <div class="stat-strip">
       <span><b>${favs.length}</b> Favorieten</span>
@@ -934,6 +936,51 @@ function requestFix(callback) {
 // De tent terugvinden: één gedeeld punt op de camping. Binnen 5 meter zegt de
 // app dat je er staat — en als de meting daar te grof voor is, zegt hij dat
 // erbij in plaats van te doen alsof het klopt.
+// Paklijst: overgenomen van Festileaks, met de bron erbij. Wat je afvinkt zien
+// jullie beiden, en het blijft staan als de app een nieuwe versie van de lijst
+// binnenhaalt.
+function packingCard() {
+  const list = (state.data && state.data.packing) || []
+  if (!list.length) return ''
+  const done = list.filter((item) => item.checked).length
+  const groups = []
+  for (const item of list) {
+    let group = groups.find((g) => g.group === item.group_label)
+    if (!group) {
+      group = { group: item.group_label, items: [] }
+      groups.push(group)
+    }
+    group.items.push(item)
+  }
+  return `
+    <section class="card packing">
+      <div class="section-title"><b>Paklijst</b> · ${done} van ${list.length}</div>
+      <p class="hint" style="margin-top:0">Overgenomen van
+        <a href="${esc(PACKING_SOURCE.url)}" target="_blank" rel="noreferrer">${esc(PACKING_SOURCE.label)}</a>.
+        Wat je afvinkt, zien jullie beiden.</p>
+      <details class="packing-list"${done && done < list.length ? ' open' : ''}>
+        <summary>${done === list.length ? 'Alles afgevinkt' : `${list.length - done} nog te gaan`}</summary>
+        ${groups
+          .map(
+            (group) => `<div class="packing-group"><b>${esc(group.group)}</b>${group.items
+              .map((item) => packingRow(item))
+              .join('')}</div>`,
+          )
+          .join('')}
+      </details>
+    </section>`
+}
+
+function packingRow(item) {
+  return `<button class="packing-item ${item.checked ? 'done' : ''}" data-act="packing-toggle" data-id="${esc(
+    item.id,
+  )}" aria-pressed="${item.checked ? 'true' : 'false'}">
+    <span class="packing-box" aria-hidden="true">${item.checked ? '✓' : '○'}</span>
+    <span class="packing-label">${esc(item.label)}</span>
+    ${item.checked && item.checked_by ? `<span class="hint packing-by">${esc(item.checked_by)}</span>` : ''}
+  </button>`
+}
+
 function tentCard() {
   const tent = state.data.tent
   const busy = state.tentBusy
@@ -3612,6 +3659,23 @@ document.addEventListener('click', async (event) => {
 
   if (act === 'close-sheet' && stop && !target.classList.contains('close')) return
   if (['rate', 'join', 'preview', 'apply', 'seen', 'rename', 'pick-name'].includes(act)) event.preventDefault()
+
+  // Een vakje in de paklijst: eerst proberen, en zonder bereik in de wachtrij.
+  if (act === 'packing-toggle') {
+    const id = target.dataset.id
+    const current = ((state.data && state.data.packing) || []).find((item) => item.id === id)
+    if (!id) return
+    const checked = !(current && current.checked)
+    const res = await post('/api/packing/check', { id, checked })
+    if (res.error === 'Geen verbinding' || /^Server error/.test(res.error || '')) {
+      enqueue({ type: 'packing', key: `packing:${id}`, url: '/api/packing/check', payload: { id, checked } })
+      toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+      return
+    }
+    if (res.error) return toast(res.error)
+    await fetchState(true)
+    return
+  }
 
   // Verbergen of terugzetten: geen beoordeling, maar een keuze over de lijst zelf.
   if (act === 'candidate-hide' || act === 'candidate-show') {

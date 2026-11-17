@@ -6,6 +6,8 @@ import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
 import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION, FORUM_THREAD } from './seed-candidates.js'
+// De paklijst staat bij de app, zodat dezelfde lijst en functies aan beide kanten gelden.
+import { PACKING_VERSION, packingFlat } from '../public/packing.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 import { measureSource, medianMeters } from './route-stats.js'
@@ -128,6 +130,8 @@ function ensureSchema(env) {
       // Gelopen wandelingen uit een gps-bestand: tijd en afstand, niet het spoor.
       `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT, fingerprint TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_walks_user ON walks (user_id, started_at)`,
+      // Paklijst: één rij per item, met wie het afvinkte.
+      `CREATE TABLE IF NOT EXISTS packing (id TEXT PRIMARY KEY, edition TEXT, group_label TEXT, label TEXT, sort INTEGER, checked INTEGER DEFAULT 0, checked_by TEXT, checked_at TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_tips_act ON tips (act_id)`,
     ]
     for (const sql of ddl) await env.DB.prepare(sql).run()
@@ -262,6 +266,19 @@ function ensureSchema(env) {
       await setSetting(env, 'seed_candidates_version', SEED_CANDIDATES_VERSION)
     }
 
+    // Paklijst: ook één keer per versie. INSERT OR IGNORE, zodat een nieuwe versie
+    // de vakjes die jullie al afvinkten met rust laat.
+    const packingVersion = await setting(env, 'seed_packing_version')
+    if (packingVersion !== PACKING_VERSION) {
+      const statements = packingFlat().map((item) =>
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO packing (id, edition, group_label, label, sort, checked)
+           VALUES (?, '2027', ?, ?, ?, 0)`,
+        ).bind(item.id, item.group, item.label, item.sort),
+      )
+      for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+      await setSetting(env, 'seed_packing_version', PACKING_VERSION)
+    }
 
     // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).
     // Op id bijwerken, zodat een correctie in de seed bestaande rijen repareert zonder
@@ -378,6 +395,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
     if (path === '/api/candidate/hide' && request.method === 'POST') return await hideCandidate(env, user, await body(request))
+    if (path === '/api/packing/check' && request.method === 'POST') return await setPacking(env, user, await body(request))
     if (path === '/api/program/preview' && request.method === 'POST') return await previewProgram(env, await body(request))
     if (path === '/api/program/apply' && request.method === 'POST') return await applyProgram(env, await body(request))
     if (path === '/api/changes/seen' && request.method === 'POST') return await markSeen(env, user, await body(request))
@@ -408,6 +426,9 @@ async function getState(env, user) {
   )
     .bind(active)
     .all()
+  const packing = await env.DB.prepare(
+    `SELECT id, group_label, label, sort, checked, checked_by FROM packing WHERE edition = '2027' ORDER BY sort`,
+  ).all()
   // Wat je hebt verborgen blijft bestaan: het telt nergens mee, maar je kunt het
   // terugzetten. Daarom komt het als aparte lijst mee in de stand.
   const hiddenCandidates = await env.DB.prepare(
@@ -513,6 +534,8 @@ async function getState(env, user) {
         stages: STAGE_PIXELS,
       },
       acts: acts.results || [],
+      // De paklijst met wat er al afgevinkt is.
+      packing: packing.results || [],
       // Kandidaten die je hebt verborgen, zodat je ze terug kunt zetten.
       hiddenCandidates: hiddenCandidates.results || [],
       ratings: ratings.results || [],
@@ -1775,6 +1798,25 @@ async function hideCandidate(env, user, data) {
   const hidden = data.hidden === false ? 0 : 1
   await env.DB.prepare('UPDATE acts SET hidden = ?, updated_at = ? WHERE id = ?').bind(hidden, now(), actId).run()
   return json({ ok: true, actId, name: act.name, hidden: Boolean(hidden) })
+}
+
+// Een vakje in de paklijst afvinken of terugzetten. Jullie delen de lijst, dus de
+// naam van wie het laatst afvinkte komt erbij te staan: handig als je elkaars
+// spullen meeneemt.
+async function setPacking(env, user, data) {
+  const me = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '').trim()
+  if (!id) return json({ error: 'Onbekend item' }, 400)
+  const row = await env.DB.prepare(`SELECT id FROM packing WHERE id = ? AND edition = '2027'`).bind(id).first()
+  if (!row) return json({ error: 'Onbekend item' }, 404)
+
+  const checked = data.checked === false ? 0 : 1
+  await env.DB.prepare('UPDATE packing SET checked = ?, checked_by = ?, checked_at = ? WHERE id = ?')
+    .bind(checked, checked ? me.name : null, checked ? now() : null, id)
+    .run()
+  return json({ ok: true, id, checked: Boolean(checked) })
 }
 
 /* --------------------------------- edities -------------------------------- */

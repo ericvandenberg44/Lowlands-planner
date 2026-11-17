@@ -2600,6 +2600,55 @@ textarea.notitie {
   min-width: 0;
 }
 
+/* Paklijst: één regel per item, afgevinkt doorgestreept en met een vinkje. */
+.packing-list {
+  margin-top: 8px;
+}
+.packing-list > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.packing-group {
+  margin-top: 12px;
+}
+.packing-group > b {
+  display: block;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+  margin-bottom: 4px;
+}
+.packing-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.packing-item:hover {
+  background: rgba(21, 26, 34, 0.06);
+}
+.packing-box {
+  flex: 0 0 20px;
+  text-align: center;
+}
+.packing-item.done .packing-label {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.packing-by {
+  margin-left: auto;
+  font-size: 11px;
+}
 
 /* Een bron die niet antwoordde staat met naam en reden in de bronregel. */
 .src-error {
