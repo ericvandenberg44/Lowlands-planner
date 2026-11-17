@@ -1087,6 +1087,7 @@ function artiestenView() {
   const rumors = rumorActs()
   const confirmed = confirmedActs()
   const rumorTotal = rumors.length
+  const hiddenCandidates = state.artStatus === 'gerucht' ? state.data.hiddenCandidates || [] : []
   const confirmedTotal = confirmed.length
   const all = state.artStatus === 'gerucht' ? rumors : confirmed
   // Deze tab kijkt altijd over alle dagen; de lijst is per dag gegroepeerd.
@@ -1195,7 +1196,12 @@ function artiestenView() {
       ${q ? '<button class="chip" data-act="clear-search">Wissen</button>' : ''}
     </div>
     ${list.length ? groups.map((g) => dayGroup(g.d, g.acts, false)).join('') : emptyArtView()}
-    ${loose.length ? `<div class="section-title"><b>Nog geen dag</b> · ${loose.length}</div>${loose.map((a) => actRow(a)).join('')}` : ''}
+    ${
+      loose.length
+        ? `<div class="section-title"><b>Nog geen dag</b> · ${loose.length}</div>${loose.map(candidateRow).join('')}`
+        : ''
+    }
+    ${hiddenCandidates.length ? hiddenCandidatesHtml(hiddenCandidates) : ''}
   `
 }
 
@@ -1237,6 +1243,28 @@ function confirmedActs() {
 
 function rumorActs() {
   return (state.data.acts || []).filter((a) => !a.cancelled && isUnconfirmed(a))
+}
+
+// Een kandidaat zonder dag kun je verbergen als je hem niet meer verwacht: hij
+// verdwijnt uit de lijst en de tellingen, maar blijft bestaan met zijn
+// beoordelingen en komt bij een herstart niet terug. Terugzetten staat eronder.
+function candidateRow(act) {
+  return `<div class="candidate-row">${actRow(act)}<button class="chip candidate-hide" data-act="candidate-hide" data-id="${esc(
+    act.id,
+  )}" aria-label="${esc(act.name)} verbergen">verbergen</button></div>`
+}
+
+function hiddenCandidatesHtml(list) {
+  return `<div class="section-title"><b>Verborgen</b> · ${list.length}</div>
+    <p class="hint">Deze namen staan niet meer in de lijst of in de tellingen. Je kunt ze terugzetten.</p>
+    ${list
+      .map(
+        (act) =>
+          `<div class="candidate-row hidden-candidate"><div class="candidate-name"><b>${esc(act.name)}</b>${
+            act.genre ? ` <span class="hint">${esc(act.genre)}</span>` : ''
+          }</div><button class="chip" data-act="candidate-show" data-id="${esc(act.id)}">terugzetten</button></div>`,
+      )
+      .join('')}`
 }
 
 function emptyArtView() {
@@ -3555,6 +3583,24 @@ document.addEventListener('click', async (event) => {
 
   if (act === 'close-sheet' && stop && !target.classList.contains('close')) return
   if (['rate', 'join', 'preview', 'apply', 'seen', 'rename', 'pick-name'].includes(act)) event.preventDefault()
+
+  // Verbergen of terugzetten: geen beoordeling, maar een keuze over de lijst zelf.
+  if (act === 'candidate-hide' || act === 'candidate-show') {
+    const id = target.dataset.id
+    const hide = act === 'candidate-hide'
+    const known =
+      (state.data.acts || []).find((a) => a.id === id) || (state.data.hiddenCandidates || []).find((a) => a.id === id)
+    const res = await post('/api/candidate/hide', { actId: id, hidden: hide })
+    if (res.error) return toast(res.error)
+    if (hide) {
+      target.closest('.candidate-row')?.remove()
+      toast(`${known ? known.name : 'Kandidaat'} verborgen — terug te zetten onderaan de geruchtenlijst`)
+    } else {
+      toast(`${known ? known.name : 'Kandidaat'} staat weer in de lijst`)
+    }
+    await fetchState(true)
+    return
+  }
 
   if (act === 'tab') {
     const nextTab = target.dataset.tab

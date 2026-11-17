@@ -111,6 +111,31 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
   assert.equal(options2027.acts, 10)
 })
 
+test('een kandidaat verbergen haalt hem uit de lijst en de tellingen, terugzetten werkt', async () => {
+  const hide = await call('/api/candidate/hide', { user: 'u1', method: 'POST', body: { actId: 'spec-bicep', hidden: true } })
+  assert.equal(hide.status, 200)
+
+  const after = await state('u1')
+  assert.equal(after.acts.length, 9, 'niet meer in de artiestenlijst')
+  assert.ok(!after.acts.some((a) => a.id === 'spec-bicep'))
+  assert.deepEqual(
+    after.hiddenCandidates.map((c) => c.id),
+    ['spec-bicep'],
+    'wel terug te vinden onder de verborgen namen',
+  )
+  const counted = after.edition.options.find((o) => o.id === '2027')
+  assert.equal(counted.acts, 9, 'de telling loopt mee')
+  assert.equal(counted.rumors, 9)
+
+  const back = await call('/api/candidate/hide', { user: 'u1', method: 'POST', body: { actId: 'spec-bicep', hidden: false } })
+  assert.equal(back.status, 200)
+  const again = await state('u1')
+  assert.equal(again.acts.length, 10)
+  assert.equal(again.hiddenCandidates.length, 0)
+})
+
+
+
 test('beoordelen werkt en is idempotent', async () => {
   const first = await call('/api/rating', { user: 'u1', method: 'POST', body: { actId: 'rumor-aguilera', score: 5 } })
   assert.equal(first.status, 200)
@@ -954,4 +979,29 @@ test('een bericht over een editie die al geweest is blijft buiten de nieuwslijst
   const news = (await state('u1')).news
   assert.ok(!news.some((n) => n.title.startsWith('Bezeten Dijon')), 'de recensie over 2026 valt buiten de planning')
   assert.ok(news.some((n) => n.title === 'Lowlands breidt het terrein uit'), 'het nieuws zonder jaartal blijft staan')
+})
+
+test('alleen een kandidaat zonder dag kun je verbergen', async () => {
+  await call('/api/edition', { user: 'u1', method: 'POST', body: { edition: '2027' } })
+  await call('/api/program/apply', {
+    user: 'u1',
+    method: 'POST',
+    body: {
+      text: ['naam,dag,start,eind,podium,status', 'Verborgen Test,1,22:00,23:00,Alpha,bevestigd'].join(String.fromCharCode(10)),
+      mode: 'merge',
+    },
+  })
+  const bevestigd = (await state('u1')).acts.find((a) => a.name === 'Verborgen Test')
+  assert.ok(bevestigd && bevestigd.day != null, 'een bevestigd optreden met een dag')
+
+  const res = await call('/api/candidate/hide', {
+    user: 'u1',
+    method: 'POST',
+    body: { actId: bevestigd.id, hidden: true },
+  })
+  assert.equal(res.status, 400, 'programmering verberg je niet')
+  assert.ok(!(await state('u1')).hiddenCandidates.some((c) => c.id === bevestigd.id))
+
+  const missing = await call('/api/candidate/hide', { user: 'u1', method: 'POST', body: { actId: 'bestaat-niet' } })
+  assert.equal(missing.status, 404)
 })

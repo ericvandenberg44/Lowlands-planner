@@ -2572,3 +2572,30 @@ textarea.notitie {
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* Een kandidaat verbergen: de rij blijft, de knop staat ernaast en de verborgen
+   namen hebben een eigen, rustiger regel onderaan de lijst. */
+.candidate-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.candidate-row .act {
+  flex: 1;
+  min-width: 0;
+}
+.candidate-row .candidate-hide {
+  flex: none;
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.hidden-candidate {
+  justify-content: space-between;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px dashed rgba(21, 26, 34, 0.25);
+  border-radius: 10px;
+}
+.hidden-candidate .candidate-name {
+  min-width: 0;
+}

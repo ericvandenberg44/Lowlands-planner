@@ -10,7 +10,7 @@ import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePositi
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
 import { measureSource, medianMeters } from './route-stats.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
-import { UNCONFIRMED_STATUS_SQL } from '../public/act-status.js'
+import { UNCONFIRMED_STATUS_SQL, isUnconfirmedStatus } from '../public/act-status.js'
 import {
   SOURCES,
   aboutPastEdition,
@@ -135,6 +135,8 @@ function ensureSchema(env) {
     for (const sql of [
       'ALTER TABLE acts ADD COLUMN edition TEXT',
       'ALTER TABLE acts ADD COLUMN kind TEXT',
+      // Verborgen kandidaten: uit de lijsten, maar niet weg (en niet "afgelast").
+      'ALTER TABLE acts ADD COLUMN hidden INTEGER DEFAULT 0',
       'ALTER TABLE changes ADD COLUMN edition TEXT',
       'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
@@ -368,6 +370,7 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
+    if (path === '/api/candidate/hide' && request.method === 'POST') return await hideCandidate(env, user, await body(request))
     if (path === '/api/program/preview' && request.method === 'POST') return await previewProgram(env, await body(request))
     if (path === '/api/program/apply' && request.method === 'POST') return await applyProgram(env, await body(request))
     if (path === '/api/changes/seen' && request.method === 'POST') return await markSeen(env, user, await body(request))
@@ -394,7 +397,14 @@ async function getState(env, user) {
   const festival = EDITIONS[active]
   const stages = await env.DB.prepare('SELECT * FROM stages ORDER BY sort').all()
   const acts = await env.DB.prepare(
-    'SELECT * FROM acts WHERE edition = ? ORDER BY CASE WHEN day IS NULL THEN 1 ELSE 0 END, day, start_min, name',
+    'SELECT * FROM acts WHERE edition = ? AND COALESCE(hidden, 0) = 0 ORDER BY CASE WHEN day IS NULL THEN 1 ELSE 0 END, day, start_min, name',
+  )
+    .bind(active)
+    .all()
+  // Wat je hebt verborgen blijft bestaan: het telt nergens mee, maar je kunt het
+  // terugzetten. Daarom komt het als aparte lijst mee in de stand.
+  const hiddenCandidates = await env.DB.prepare(
+    'SELECT id, name, genre, country, status, source_url FROM acts WHERE edition = ? AND COALESCE(hidden, 0) = 1 ORDER BY name',
   )
     .bind(active)
     .all()
@@ -456,7 +466,7 @@ async function getState(env, user) {
       `SELECT
          SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) IN (${UNCONFIRMED_STATUS_SQL}) THEN 1 ELSE 0 END) AS rumors,
          SUM(CASE WHEN cancelled = 0 AND LOWER(COALESCE(status, '')) NOT IN (${UNCONFIRMED_STATUS_SQL}) THEN 1 ELSE 0 END) AS confirmed
-       FROM acts WHERE edition = ?`,
+       FROM acts WHERE edition = ? AND COALESCE(hidden, 0) = 0`,
     )
       .bind(edition.edition)
       .first()
@@ -492,6 +502,8 @@ async function getState(env, user) {
         stages: STAGE_PIXELS,
       },
       acts: acts.results || [],
+      // Kandidaten die je hebt verborgen, zodat je ze terug kunt zetten.
+      hiddenCandidates: hiddenCandidates.results || [],
       ratings: ratings.results || [],
       choices: choices.results || [],
       notes: notes.results || [],
@@ -1701,6 +1713,13 @@ async function applyProgram(env, data) {
   if (statements.length === 0) return json({ ok: true, ...summarize(diff), applied: 0 })
 
   await env.DB.batch(statements)
+  // Bevestigt de organisatie een naam die je had verborgen, dan is het geen
+  // verwachting meer maar programmering: hij komt terug in de lijst.
+  await env.DB.prepare(
+    `UPDATE acts SET hidden = 0 WHERE edition = ? AND COALESCE(hidden, 0) = 1 AND LOWER(COALESCE(status, '')) NOT IN (${UNCONFIRMED_STATUS_SQL})`,
+  )
+    .bind(edition)
+    .run()
   return json({ ok: true, edition, mode: importMode(data), ...summarize(diff), applied: statements.length })
 }
 
@@ -1708,6 +1727,28 @@ async function applyProgram(env, data) {
 // de rest van het schema afgelasten.
 function importMode(data) {
   return data.mode === 'replace' ? 'replace' : 'merge'
+}
+
+// Een kandidaat verbergen die je niet meer verwacht. Het is geen "afgelast" —
+// de organisatie heeft niets gezegd — dus de rij blijft bestaan met haar
+// beoordelingen en notities, telt nergens meer mee, en komt door de versie-seed
+// niet bij een herstart terug. Terugzetten kan altijd.
+async function hideCandidate(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '').trim()
+  if (!actId) return json({ error: 'Onbekende artiest' }, 400)
+  const act = await env.DB.prepare('SELECT id, name, status, day FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende artiest' }, 404)
+  // Een bevestigd optreden verberg je niet: dat is programmering, geen verwachting.
+  if (!isUnconfirmedStatus(act.status) || act.day != null) {
+    return json({ error: 'Alleen een kandidaat zonder dag kun je verbergen' }, 400)
+  }
+
+  const hidden = data.hidden === false ? 0 : 1
+  await env.DB.prepare('UPDATE acts SET hidden = ?, updated_at = ? WHERE id = ?').bind(hidden, now(), actId).run()
+  return json({ ok: true, actId, name: act.name, hidden: Boolean(hidden) })
 }
 
 /* --------------------------------- edities -------------------------------- */
