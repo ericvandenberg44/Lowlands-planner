@@ -4,10 +4,11 @@ import {
   aboutPastEdition,
   dutchDate,
   FEED_URLS,
+  FESTIVALFANS_TAG_URL,
   feedItems,
   lowlandsItems,
   newsIdFor,
-  FESTIVALFANS_TAG_URL,
+  JFK_LOWLANDS_FEED_URL,
   OFFICIAL_SITEMAP_URL,
   NU_LOWLANDS_FEED_URL,
   plainText,
@@ -18,6 +19,7 @@ import {
   saleFactsFromText,
   saleUrlFromLinks,
   sitemapItems,
+  sourceLine,
   ticketSaleNews,
   ticketSaleUrl,
   ticketmasterItems,
@@ -428,7 +430,7 @@ test('de sitemap levert de officiële updates met hun echte lastmod-datum', () =
 test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   assert.deepEqual(
     SOURCES.map((source) => source.name),
-    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo', 'NU.nl', 'Festival Fans'],
+    ['lowlands.nl', 'Ticketmaster', 'Festileaks', '3voor12', 'OOR', 'Festivalinfo', 'NU.nl', 'Festival Fans', 'jfk.nl'],
   )
   assert.deepEqual(SOURCES.filter((source) => source.official).map((source) => source.name), ['lowlands.nl'], 'alleen de eigen site is officieel')
   const festileaks = SOURCES.find((source) => source.name === 'Festileaks')
@@ -437,6 +439,8 @@ test('de planner haalt nieuws bij meer bronnen dan Festileaks alleen', () => {
   // bronregel zodat je bij elk bericht ziet waar het vandaan komt.
   assert.deepEqual(SOURCES.find((source) => source.name === 'NU.nl').urls, [NU_LOWLANDS_FEED_URL])
   assert.deepEqual(SOURCES.find((source) => source.name === 'Festival Fans').urls, [FESTIVALFANS_TAG_URL])
+  // Alleen de Lowlands-tag: de hoofd-feed van jfk.nl gaat over auto's en horloges.
+  assert.deepEqual(SOURCES.find((source) => source.name === 'jfk.nl').urls, [JFK_LOWLANDS_FEED_URL])
   assert.ok(SOURCES.every((source) => source.urls.every((url) => /^https:\/\//.test(url))))
   assert.equal(new Set(SOURCES.map((source) => source.name)).size, SOURCES.length, 'elke bron heeft een eigen naam')
 })
@@ -617,4 +621,47 @@ test('de officiële verkoopdatum komt uit het bericht van lowlands.nl zelf', () 
     summary: 'De kaartverkoop begint op zaterdag 13 februari om 11:00.',
   }
   assert.equal(officialSaleFromNews([official, newer]).date, '2027-02-13')
+})
+
+test('de bronregel haalt de namen uit de configuratie en de redenen uit het logboek', () => {
+  const config = [{ name: 'lowlands.nl', official: true }, { name: '3voor12' }, { name: 'jfk.nl' }]
+  // Een logboek van een verversing van vroeger: een bron die niet meer bestaat,
+  // eentje die nog wel bestaat met een fout, en een geslaagde met oude velden.
+  const log = JSON.stringify({
+    at: '2026-11-17T10:00:00.000Z',
+    sources: [
+      { name: 'Festival Fans', error: 'HTTP 404', found: 0, official: false },
+      { name: '3voor12', error: 'HTTP 500', found: 0, official: false },
+      { name: 'NU.nl', found: 3, official: false },
+    ],
+  })
+  const line = sourceLine(config, log)
+  assert.equal(line.at, '2026-11-17T10:00:00.000Z')
+  assert.deepEqual(
+    line.sources,
+    [
+      { name: 'lowlands.nl', official: true },
+      { name: '3voor12', official: false, error: 'HTTP 500' },
+      { name: 'jfk.nl', official: false },
+    ],
+    'namen uit de configuratie: Festival Fans en NU.nl staan er niet meer in',
+  )
+})
+
+test('zonder leesbaar logboek staan de namen er zonder reden', () => {
+  const config = [{ name: 'OOR' }]
+  for (const log of [null, '', 'geen json', '{}', '[]']) {
+    const line = sourceLine(config, log)
+    assert.equal(line.at, null)
+    assert.deepEqual(line.sources, [{ name: 'OOR', official: false }])
+  }
+  assert.deepEqual(sourceLine([], '{}'), { at: null, sources: [] })
+})
+
+test('een bron die het weer doet verliest zijn reden', () => {
+  const config = [{ name: 'OOR' }]
+  const met = sourceLine(config, JSON.stringify({ at: 'x', sources: [{ name: 'OOR', error: 'HTTP 500' }] }))
+  assert.equal(met.sources[0].error, 'HTTP 500')
+  const zonder = sourceLine(config, JSON.stringify({ at: 'y', sources: [] }))
+  assert.ok(!('error' in zonder.sources[0]), 'geen oude fout meer')
 })

@@ -2599,3 +2599,24 @@ textarea.notitie {
 .hidden-candidate .candidate-name {
   min-width: 0;
 }
+
+
+/* Een bron die niet antwoordde staat met naam en reden in de bronregel. */
+.src-error {
+  color: #b3261e;
+}
+
+/* De bronregel: kort, met de namen in een uitklapper. */
+.news-sources {
+  width: 100%;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.news-sources > summary {
+  cursor: pointer;
+}
+.news-source-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+}

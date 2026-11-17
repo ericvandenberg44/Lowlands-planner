@@ -1938,7 +1938,7 @@ function nieuwsView() {
     <div class="news-fresh">
       <span class="hint" style="margin:0">${newsFreshness(items)}</span>
       <button class="chip" style="padding:4px 10px;font-size:12px" data-act="news-refresh">Ververs</button>
-      <span class="hint" style="margin:0;width:100%;font-size:12px">Bronnen: lowlands.nl (officieel) · Festileaks · 3voor12 · OOR · Festivalinfo</span>
+      ${newsSourcesLine()}
     </div>
 
     <div class="card" style="margin-top:12px">
@@ -2013,6 +2013,35 @@ function newsCard(n) {
       }</button>
     </div>
   </article>`
+}
+
+// De bronregel komt uit de laatste verversing, niet uit een lijstje in de app:
+// zo kan hij niet afwijken van de bronnen die echt langsgingen. Een bron die niet
+// antwoordde houdt zijn naam en krijgt de reden erachter.
+function newsSourcesLine() {
+  const info = (state.data && state.data.newsSources) || null
+  const sources = (info && info.sources) || []
+  if (!sources.length) return ''
+  // In de regel alleen wat afwijkt: het aantal bronnen en de namen met een fout.
+  // De volledige lijst staat één tik dieper, zodat de gewone regel kort blijft.
+  const kop = [
+    `Bronnen (${sources.length})`,
+    ...sources.filter((source) => source.error).map((source) => `${esc(source.name)}: ${esc(source.error)}`),
+    info.at ? '' : 'nog niet ververst',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return `<details class="news-sources">
+      <summary>${kop}</summary>
+      <ul class="news-source-list">${sources
+        .map(
+          (source) =>
+            `<li>${esc(source.name)}${
+              source.error ? ` <span class="src-error">— ${esc(source.error)}</span>` : ''
+            }</li>`,
+        )
+        .join('')}</ul>
+    </details>`
 }
 
 function newsFormView() {

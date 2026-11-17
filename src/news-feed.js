@@ -49,6 +49,8 @@ export const TICKETMASTER_EVENTS_URL =
 // bronregel ("NU.nl, 23 augustus 2026"), zodat je ziet waar het vandaan komt.
 export const NU_LOWLANDS_FEED_URL = 'https://www.nu.nl/rss/lowlands-festival'
 export const FESTIVALFANS_TAG_URL = 'https://festivalfans.nl/tag/lowlands/feed/'
+// jfk.nl is een lifestylemagazine; alleen de Lowlands-tag gaat over het festival.
+export const JFK_LOWLANDS_FEED_URL = 'https://jfk.nl/tag/lowlands/feed/'
 export const OFFICIAL_UPDATES_URL = 'https://lowlands.nl/updates/'
 // Terugval als de updates-pagina ooit anders in elkaar zit en geen kaarten meer
 // oplevert: de sitemap noemt elke update met zijn echte <lastmod>.
@@ -67,7 +69,38 @@ export const SOURCES = [
   },
   { name: 'NU.nl', type: 'rss', official: false, urls: [NU_LOWLANDS_FEED_URL] },
   { name: 'Festival Fans', type: 'rss', official: false, urls: [FESTIVALFANS_TAG_URL] },
+  { name: 'jfk.nl', type: 'rss', official: false, urls: [JFK_LOWLANDS_FEED_URL] },
 ]
+
+// De bronregel onder Nieuws: de namen komen uit de configuratie, de foutredenen
+// uit het logboek van de laatste verversing. Zo staat een bron die erbij komt of
+// weggaat er meteen goed, en blijft alleen de reden hangen aan de naam die hem
+// veroorzaakte. Een logboek van vroeger (met found en official erin) leest nog
+// gewoon; die velden doen niet meer mee.
+export function sourceLine(sources, rawLog) {
+  let log = null
+  try {
+    log = typeof rawLog === 'string' ? JSON.parse(rawLog) : rawLog
+  } catch {
+    log = null
+  }
+  const errors = {}
+  const entries = log && Array.isArray(log.sources) ? log.sources : []
+  for (const entry of entries) {
+    if (entry && entry.name && entry.error) errors[String(entry.name)] = String(entry.error)
+  }
+  // Alleen een echte tijd: `[].at` is een functie, en een logboek hoort een
+  // object met een datum te zijn.
+  const at = log && typeof log === 'object' && typeof log.at === 'string' ? log.at : null
+  return {
+    at,
+    sources: (sources || []).map((source) => ({
+      name: source.name,
+      official: Boolean(source.official),
+      ...(errors[source.name] ? { error: errors[source.name] } : {}),
+    })),
+  }
+}
 
 // Alleen echte artikelen, geen festivalpagina's, tagpagina's of overzichten die
 // ook in een feed kunnen staan. Festileaks zet het jaartal in de link, 3voor12,

@@ -20,6 +20,7 @@ import {
   newsIdFor,
   rumorTitle,
   sitemapItems,
+  sourceLine,
   officialSaleFromNews,
   ticketSaleNews,
   ticketSaleUrl,
@@ -261,6 +262,7 @@ function ensureSchema(env) {
       await setSetting(env, 'seed_candidates_version', SEED_CANDIDATES_VERSION)
     }
 
+
     // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).
     // Op id bijwerken, zodat een correctie in de seed bestaande rijen repareert zonder
     // beoordelingen te verliezen.
@@ -427,6 +429,10 @@ async function getState(env, user) {
   // Lowlands 2026 noemen vaak geen jaartal in de titel. De officiële
   // verkoopdatum komt uit precies deze lijst, dus geen twee definities van
   // "wat er in de app staat".
+  // De bronregel onder Nieuws: namen uit de configuratie, foutredenen uit het
+  // logboek van de laatste verversing. Zo klopt de regel meteen als er een bron
+  // bij komt of weggaat, en vult het logboek alleen de redenen in.
+  const newsSourcesState = sourceLine(newsSources(env), await setting(env, 'news_sources_state'))
   const visibleNews = (news.results || [])
     .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
     .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
@@ -523,6 +529,7 @@ async function getState(env, user) {
       // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12
       // over Lowlands 2026 noemen vaak geen jaartal in de titel.
       news: visibleNews,
+      newsSources: newsSourcesState,
       // De officiële verkoopdatum uit het nieuws van lowlands.nl zelf, zodat de
       // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
       sale,
@@ -1488,6 +1495,20 @@ async function refreshNews(env) {
     perSource.push({ name: source.name, found: found.length, ...(sourceError ? { error: sourceError } : {}) })
     items = items.concat(found.map((item) => ({ ...item, name: source.name, official: source.official })))
   }
+
+  // Onthouden welke bronnen deze verversing werkelijk langsging, met de foutreden
+  // erbij. De bronregel onder Nieuws leest dit, zodat hij niet kan afwijken van de
+  // bronnen die de app kent.
+  // Alleen de tijd en de foutredenen: de namen komen bij het lezen uit de
+  // configuratie, dus die hoeven hier niet in.
+  await setSetting(
+    env,
+    'news_sources_state',
+    JSON.stringify({
+      at: now(),
+      sources: perSource.filter((source) => source.error).map((source) => ({ name: source.name, error: source.error })),
+    }),
+  )
 
   const error = reached ? null : 'De nieuwsbron is niet bereikbaar'
 

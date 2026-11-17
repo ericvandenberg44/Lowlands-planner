@@ -818,3 +818,68 @@ test('zonder bericht over de verkoop blijft de kaart eerlijk op verwachting', as
     officialServer.close()
   }
 })
+
+test('de bronregel leest de bronnen van de laatste verversing, met de foutreden erbij', async () => {
+  // Een eigen feedserver voor deze test. De gedeelde server hoort bij de andere
+  // tests en heeft een status die zij mogen aanpassen; deze test moet ook kloppen
+  // als hij alleen, in een andere volgorde of naast een andere test draait.
+  const eigenServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' })
+    res.end(wrap(lowlandsArticle))
+  })
+  await new Promise((resolve) => eigenServer.listen(0, '127.0.0.1', resolve))
+  const eigenFeedUrl = `http://127.0.0.1:${eigenServer.address().port}/feed/`
+  const mf3 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-sources-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([
+        { name: 'Festileaks', type: 'rss', urls: [eigenFeedUrl] },
+        { name: 'OOR', type: 'rss', urls: ['http://127.0.0.1:1/feed/'] },
+      ]),
+    },
+  })
+
+  try {
+    const call3 = async (path, { method = 'GET', body } = {}) => {
+      const res = await mf3.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u3' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    await call3('/api/join', { method: 'POST', body: { code: 'biddinghuizen2027', name: 'Eric' } })
+
+    // Nog nooit ververst: de regel noemt de bronnen die een verversing zou gebruiken.
+    const voor = (await call3('/api/state')).data.newsSources
+    assert.deepEqual(
+      voor.sources.map((source) => source.name),
+      ['Festileaks', 'OOR'],
+    )
+    assert.equal(voor.at, null, 'nog geen verversing gehad')
+    assert.ok(voor.sources.every((source) => !source.error), 'zonder verversing geen foutreden')
+
+    await call3('/api/news/refresh', { method: 'POST' })
+
+    const na = (await call3('/api/state')).data.newsSources
+    assert.ok(na.at, 'de tijd van de verversing staat erbij')
+    assert.deepEqual(
+      na.sources.map((source) => source.name),
+      ['Festileaks', 'OOR'],
+      'dezelfde namen als de verversing gebruikte',
+    )
+    assert.equal(na.sources[0].official, false)
+    assert.ok(!na.sources[0].error, 'Festileaks antwoordde')
+    assert.match(String(na.sources[1].error), /niet bereikbaar/, 'de dichte bron houdt zijn reden')
+  } finally {
+    await mf3.dispose()
+    await new Promise((resolve) => eigenServer.close(resolve))
+  }
+})
