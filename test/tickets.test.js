@@ -13,13 +13,14 @@ import {
   SALE_HISTORY,
 } from '../public/tickets.js'
 
-test('de verwachting is zaterdag 6 februari 2027 om 11:00', () => {
-  assert.equal(EXPECTED_SALE.date, '2027-02-06')
-  assert.equal(EXPECTED_SALE.time, '11:00')
-  assert.equal(saleDayLabel(EXPECTED_SALE.date), 'zaterdag 6 februari 2027')
-  assert.equal(saleDayLabel(EXPECTED_SALE.date, 'short'), 'za 6 feb 2027')
-  assert.equal(new Date(EXPECTED_SALE.date + 'T12:00:00Z').getUTCDay(), 6, '6 februari 2027 is een zaterdag')
-  assert.equal(saleMoment(EXPECTED_SALE), Date.parse('2027-02-06T11:00:00'))
+test('de aangekondigde verkoop is zaterdag 12 december 2026 om 10:00', () => {
+  assert.equal(EXPECTED_SALE.date, '2026-12-12')
+  assert.equal(EXPECTED_SALE.time, '10:00')
+  assert.equal(saleDayLabel(EXPECTED_SALE.date), 'zaterdag 12 december 2026')
+  assert.equal(saleDayLabel(EXPECTED_SALE.date, 'short'), 'za 12 dec 2026')
+  assert.equal(new Date(EXPECTED_SALE.date + 'T12:00:00Z').getUTCDay(), 6, '12 december 2026 is een zaterdag')
+  assert.equal(saleMoment(EXPECTED_SALE), Date.parse('2026-12-12T10:00:00'))
+  assert.match(EXPECTED_SALE.source.link, /^https:\/\/lowlands\.nl\/updates\//, 'de datum heeft de officiële bron')
 })
 
 test('de aftelklok rekent in dagen, uren, minuten en seconden', () => {

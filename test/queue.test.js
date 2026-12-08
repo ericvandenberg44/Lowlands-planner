@@ -2,8 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  applyPackingQueue,
   dropOp,
   hereOp,
+  packingAddOp,
+  packingCheckOp,
+  packingEditOp,
+  packingMetaOp,
+  packingRemoveOp,
+  packingRestoreOp,
   pendingWalks,
   queueSummary,
   routeOp,
@@ -137,6 +144,207 @@ test('nog niet verzonden wandelingen tellen meteen mee in de stand', () => {
   assert.equal(pendingWalks(null).length, 0)
   // Onbruikbare getallen worden geen verzonnen afstand.
   assert.equal(pendingWalks([{ type: 'walk', key: 'walk:x', payload: { from: 'a', to: 'b' } }])[0].meters, 0)
+})
+
+test('offline toevoegen en verwijderen staat meteen in de paklijst', () => {
+  const base = [
+    { id: 'a', group_label: 'Kleding', label: 'Sokken', sort: 1, checked: 0, checked_by: null },
+    { id: 'b', group_label: 'Eten', label: 'Beker', sort: 2, checked: 1, checked_by: 'Guusje' },
+  ]
+  const add = packingAddOp({ id: 'custom-abc12345', label: 'Extra laken', group: 'Kamperen' })
+  assert.equal(add.type, 'packing-add')
+  assert.equal(add.url, '/api/packing/add')
+  assert.equal(add.key, 'packing-add:custom-abc12345')
+  assert.deepEqual(add.payload, {
+    id: 'custom-abc12345',
+    label: 'Extra laken',
+    group: 'Kamperen',
+    scope: 'shared',
+    owner: null,
+  })
+
+  let ops = upsertOp([], add)
+  let rows = applyPackingQueue(base, ops, 'Eric')
+  assert.equal(base.length, 2, 'de serverstand blijft onaangeroerd')
+  assert.equal(rows.length, 3)
+  const added = rows.find((row) => row.id === 'custom-abc12345')
+  assert.equal(added.label, 'Extra laken')
+  assert.equal(added.group_label, 'Kamperen')
+  assert.equal(added.pending, true, 'je ziet dat hij nog onderweg is')
+  assert.equal(added.custom, 1)
+
+  // Een vinkje op een item dat zelf nog in de wachtrij staat, telt meteen mee.
+  ops = upsertOp(ops, packingCheckOp('custom-abc12345', true))
+  assert.equal(ops.find((op) => op.type === 'packing').key, 'packing:custom-abc12345:samen')
+  rows = applyPackingQueue(base, ops, 'Eric')
+  assert.equal(rows.find((row) => row.id === 'custom-abc12345').checked, 1)
+  assert.equal(rows.find((row) => row.id === 'custom-abc12345').checked_by, 'Eric')
+
+  // Een offline verwijdering valt weg, ook van een bronitem.
+  ops = upsertOp(ops, packingRemoveOp('b'))
+  assert.deepEqual(
+    ops.find((op) => op.key === 'packing-remove:b').payload,
+    { id: 'b' },
+    'alleen de id gaat naar de server',
+  )
+  rows = applyPackingQueue(base, ops, 'Eric')
+  assert.ok(!rows.some((row) => row.id === 'b'))
+  assert.equal(rows.length, 2)
+
+  // Nog eens toepassen maakt geen tweede rij.
+  assert.deepEqual(
+    applyPackingQueue(rows, ops, 'Eric').map((row) => row.id),
+    ['a', 'custom-abc12345'],
+  )
+
+  // Een offline toevoeging meteen weer weghalen: de toevoeging blijft staan en
+  // een verwijderregel haalt het item uit de lijst. Terugzetten is die regel
+  // intrekken, dus zonder server en zonder de toevoeging te verliezen.
+  const removeAdd = packingRemoveOp('custom-abc12345', { label: 'Extra laken', group_label: 'Kamperen' })
+  assert.equal(removeAdd.item.label, 'Extra laken', 'de prullenbak kent de naam')
+  const staged = upsertOp(ops, removeAdd)
+  assert.ok(!applyPackingQueue(base, staged, 'Eric').some((row) => row.id === 'custom-abc12345'))
+  assert.ok(
+    applyPackingQueue(base, dropOp(staged, removeAdd.key), 'Eric').some((row) => row.id === 'custom-abc12345'),
+    'de ingetrokken verwijdering zet het item terug',
+  )
+
+  // En een ingetrokken verwijdering komt terug zonder server.
+  const terug = applyPackingQueue(base, dropOp(ops, 'packing-remove:b'), 'Eric')
+  assert.ok(terug.some((row) => row.id === 'b'))
+})
+
+test('terugzetten uit de prullenbak gaat offline mee en zet het item meteen terug', () => {
+  const base = [{ id: 'a', group_label: 'Kleding', label: 'Sokken', sort: 1, checked: 0 }]
+  const trashed = {
+    id: 'b',
+    label: 'Tentlamp',
+    group_label: 'Kamperen',
+    note: 'blauwe tas',
+    sort: 2,
+    checked: 1,
+    custom: 1,
+    scope: 'shared',
+  }
+  const op = packingRestoreOp('b', trashed)
+  assert.equal(op.type, 'packing-restore')
+  assert.equal(op.url, '/api/packing/restore')
+  assert.equal(op.key, 'packing-restore:b')
+  assert.deepEqual(op.payload, { id: 'b' }, 'alleen de id gaat naar de server')
+
+  const rows = applyPackingQueue(base, [op], 'Eric')
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['a', 'b'],
+    'terug op de plek van zijn sorteernummer',
+  )
+  const back = rows.find((row) => row.id === 'b')
+  assert.equal(back.label, 'Tentlamp')
+  assert.equal(back.group_label, 'Kamperen')
+  assert.equal(back.note, 'blauwe tas')
+  assert.equal(back.checked, 1, 'het oude vinkje blijft staan')
+  assert.equal(back.custom, 1)
+  assert.equal(back.pending, true, 'je ziet dat het terugzetten nog onderweg is')
+  assert.equal(base.length, 1, 'de serverstand blijft onaangeroerd')
+
+  // Nog eens toepassen maakt geen tweede rij; de regel intrekken laat het item
+  // weer weg, want dan blijft het op de server verborgen.
+  assert.equal(applyPackingQueue(rows, [op], 'Eric').length, 2)
+  assert.ok(!applyPackingQueue(base, dropOp([op], op.key), 'Eric').some((row) => row.id === 'b'))
+})
+
+test('offline voor allebei kiezen en per persoon afvinken', () => {
+  const users = [
+    { id: 'u1', name: 'Eric' },
+    { id: 'u2', name: 'Guusje' },
+  ]
+  const me = users[0]
+  const base = [{ id: 'a', group_label: 'Verzorging', label: 'Tandenborstel', sort: 1, checked: 0, checked_by: null }]
+  let ops = upsertOp([], packingMetaOp('a', { scope: 'both', buy: 1 }))
+  assert.equal(ops[0].url, '/api/packing/meta')
+  assert.deepEqual(ops[0].payload, { id: 'a', scope: 'both', owner: null, buy: 1 })
+
+  let rows = applyPackingQueue(base, ops, me, users)
+  let row = rows[0]
+  assert.equal(row.scope, 'both')
+  assert.equal(row.buy, 1)
+  assert.equal(row.checked, 0)
+  assert.deepEqual(row.checks.map((check) => check.user_id), ['u1', 'u2'])
+
+  // Eric vinkt af; het item is pas klaar als Guusje dat ook deed.
+  ops = upsertOp(ops, packingCheckOp('a', true, 'u1'))
+  rows = applyPackingQueue(base, ops, me, users)
+  row = rows[0]
+  assert.equal(row.checks.find((check) => check.user_id === 'u1').checked, 1)
+  assert.equal(row.checked, 0)
+  assert.equal(row.buy, 1, 'nog niet klaar, dus nog te kopen')
+
+  ops = upsertOp(ops, packingCheckOp('a', true, 'u2'))
+  rows = applyPackingQueue(base, ops, me, users)
+  row = rows[0]
+  assert.equal(row.checked, 1)
+  assert.equal(row.checked_by, 'Eric + Guusje')
+  assert.equal(row.buy, 0, 'afgevinkt betekent gekocht')
+
+  ops = upsertOp(ops, packingCheckOp('a', false, 'u1'))
+  rows = applyPackingQueue(base, ops, me, users)
+  row = rows[0]
+  assert.equal(row.checked, 0)
+  assert.equal(row.checks.find((check) => check.user_id === 'u1').checked, 0)
+  assert.equal(row.checks.find((check) => check.user_id === 'u2').checked, 1)
+
+  // Eén iemand: alleen dat vinkje telt, en een nieuwe keuze wist de oude.
+  ops = upsertOp(ops, packingMetaOp('a', { scope: 'owner', owner: 'u2' }))
+  rows = applyPackingQueue(base, ops, me, users)
+  row = rows[0]
+  assert.equal(row.scope, 'owner')
+  assert.equal(row.owner_id, 'u2')
+  assert.deepEqual(row.checks.map((check) => check.user_id), ['u2'])
+  assert.equal(row.checked, 0, 'de oude vinkjes horen niet bij de nieuwe keuze')
+})
+
+test('een offline toegevoegd item houdt zijn doelgroep', () => {
+  const users = [
+    { id: 'u1', name: 'Eric' },
+    { id: 'u2', name: 'Guusje' },
+  ]
+  const add = packingAddOp({ id: 'custom-abc12345', label: 'Medicatie', group: 'Verzorging', scope: 'both' })
+  assert.equal(add.payload.scope, 'both')
+  const rows = applyPackingQueue([], upsertOp([], add), users[1], users)
+  assert.equal(rows[0].scope, 'both')
+  assert.equal(rows[0].owner_id, null)
+})
+
+test('een eigen item hernoemen of van een notitie voorzien gaat offline mee', () => {
+  const base = [{ id: 'custom-a', group_label: 'Kamperen', label: 'Laken', sort: 1, checked: 0, custom: 1 }]
+  const op = packingEditOp('custom-a', { label: 'Extra laken', group: 'Verzorging', note: 'ligt in de blauwe tas' })
+  assert.equal(op.url, '/api/packing/edit')
+  assert.equal(op.type, 'packing-edit')
+  assert.equal(op.key, 'packing-edit:custom-a')
+
+  const rows = applyPackingQueue(base, [op], 'Eric')
+  assert.equal(rows[0].label, 'Extra laken')
+  assert.equal(rows[0].group_label, 'Verzorging')
+  assert.equal(rows[0].note, 'ligt in de blauwe tas')
+  assert.equal(base[0].label, 'Laken', 'de serverstand blijft onaangeroerd')
+
+  // Twee keer aanpassen is één regel: de laatste bewerking telt.
+  const twice = upsertOp(upsertOp([], op), packingEditOp('custom-a', { label: 'Laken 2', group: 'Kleding', note: '' }))
+  assert.equal(twice.length, 1)
+  const again = applyPackingQueue(base, twice, 'Eric')[0]
+  assert.equal(again.label, 'Laken 2')
+  assert.equal(again.group_label, 'Kleding')
+  assert.equal(again.note, null, 'een lege notitie haalt de oude weg')
+
+  // Een notitie bij een bronitem: alleen de notitie gaat mee, de naam en groep
+  // van de bron blijven staan (ook in de lokale weergave).
+  const alleenNotitie = packingEditOp('bron-a', { note: 'ligt boven' })
+  assert.deepEqual(alleenNotitie.payload, { id: 'bron-a', note: 'ligt boven' })
+  const bron = [{ id: 'bron-a', group_label: 'Verzorging', label: 'Tandenborstel', sort: 1, checked: 0 }]
+  const bronRow = applyPackingQueue(bron, [alleenNotitie], 'Eric')[0]
+  assert.equal(bronRow.label, 'Tandenborstel')
+  assert.equal(bronRow.group_label, 'Verzorging')
+  assert.equal(bronRow.note, 'ligt boven')
 })
 
 test('waar je staat is één regel in de wachtrij', () => {

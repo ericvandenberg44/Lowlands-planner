@@ -713,6 +713,151 @@ test('de kaartverkoopkaart gaat vanzelf op bevestigd als lowlands.nl de datum me
   }
 })
 
+const ANNOUNCEMENT_TICKET_URL = 'https://www.ticketmaster.nl/event/1389736774?brand=nl_lowlands'
+const ANNOUNCEMENT_HTML = `<div><a href="/updates/eerste-namen-en-start-kaarverkoop/" class="article-item"><div class="tag-label article-item__tag"><span>21 uur geleden</span></div><div class="article-item__inner"><h2 class="heading-2 article-item__title">Eerste namen en start kaarverkoop</h2><div class="rich-text article-item__introduction" data-v-0fd2da1e><p>Sam Fender, BICEP en De Jeugd van Tegenwoordig zijn de eerste drie bevestigingen voor LL27! En er komt meer: tot en met vrijdag kondigen we elke dag nieuwe namen aan. Eyes peeled!</p><p>De kaartverkoop start zaterdag 12 december om 10.00 uur via <a href="${ANNOUNCEMENT_TICKET_URL}">Ticketmaster</a>.</p></div></div></a></div>`
+
+test('de drie namen en de decemberverkoop komen uit een verse officiële update', async () => {
+  const officialServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(ANNOUNCEMENT_HTML)
+  })
+  await new Promise((resolve) => officialServer.listen(0, '127.0.0.1', resolve))
+  const officialUrl = `http://127.0.0.1:${officialServer.address().port}/updates/`
+
+  const mfAnnounce = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'lineup-news-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([{ name: 'lowlands.nl', type: 'html', official: true, urls: [officialUrl] }]),
+    },
+  })
+
+  try {
+    const callAnnounce = async (path, { method = 'GET', payload } = {}) => {
+      const res = await mfAnnounce.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u1' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    assert.equal(
+      (await callAnnounce('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status,
+      200,
+    )
+
+    const refreshed = await callAnnounce('/api/news/refresh', { method: 'POST' })
+    assert.equal(refreshed.status, 200)
+    assert.equal(refreshed.data.added, 1, 'de kaart met "21 uur geleden" telt mee')
+
+    const after = (await callAnnounce('/api/state')).data
+    assert.ok(after.news.some((item) => item.title === 'Eerste namen en start kaarverkoop'))
+    assert.equal(after.sale.date, '2026-12-12')
+    assert.equal(after.sale.time, '10:00')
+    assert.equal(after.ticketUrl, ANNOUNCEMENT_TICKET_URL, 'de verkooplink komt uit de kaart zelf')
+
+    const options2027 = after.edition.options.find((option) => option.id === '2027')
+    assert.equal(options2027.confirmed, 3, 'de drie namen zijn bevestigd')
+    assert.equal(options2027.rumors, 9, 'BICEP is van gerucht naar bevestigd gegaan')
+
+    const db = await mfAnnounce.getD1Database('DB')
+    const rows = await db.prepare("SELECT id, name, status, day FROM acts WHERE edition = '2027' ORDER BY name").all()
+    const byName = new Map((rows.results || []).map((row) => [row.name, row]))
+    for (const name of ['Sam Fender', 'BICEP', 'De Jeugd van Tegenwoordig']) {
+      assert.ok(byName.has(name), name + ' staat in de artiestenlijst')
+      assert.equal(byName.get(name).status, 'confirmed')
+      assert.equal(byName.get(name).day, null, 'zonder verzonnen dag')
+    }
+    assert.equal(byName.get('BICEP').id, 'spec-bicep', 'de bestaande kandidaat wordt bevestigd, niet gedupliceerd')
+  } finally {
+    await mfAnnounce.dispose()
+    officialServer.close()
+  }
+})
+
+test('een bestaand officieel bericht met een lege samenvatting wordt bijgewerkt', async () => {
+  // De eerste versie van de nieuwslezer sloeg de kaart wel op, maar kon de
+  // inleiding met de namen en de verkoopdatum nog niet lezen. Zo'n rij moet bij
+  // de volgende verversing alsnog worden aangevuld, anders blijft hij voor
+  // altijd leeg en verschijnen de namen nooit.
+  const officialServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(ANNOUNCEMENT_HTML)
+  })
+  await new Promise((resolve) => officialServer.listen(0, '127.0.0.1', resolve))
+  const officialUrl = `http://127.0.0.1:${officialServer.address().port}/updates/`
+
+  const mfBackfill = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'lineup-backfill-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_SOURCES: JSON.stringify([{ name: 'lowlands.nl', type: 'html', official: true, urls: [officialUrl] }]),
+    },
+  })
+
+  try {
+    const callBackfill = async (path, { method = 'GET', payload } = {}) => {
+      const res = await mfBackfill.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u1' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    assert.equal(
+      (await callBackfill('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })).status,
+      200,
+    )
+
+    const db = await mfBackfill.getD1Database('DB')
+    await db
+      .prepare(
+        `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, added_by, created_at)
+         VALUES (?, ?, NULL, 'nieuws', '2026-12-07', ?, 'lowlands.nl, 7 december 2026', 'feed', ?)`,
+      )
+      .bind(
+        'news-lege-kaart',
+        'Eerste namen en start kaarverkoop',
+        'https://lowlands.nl/updates/eerste-namen-en-start-kaarverkoop/',
+        '2026-12-07T09:00:00Z',
+      )
+      .run()
+
+    const res = await callBackfill('/api/news/refresh', { method: 'POST' })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.added, 0, 'het bestaande bericht wordt niet gedupliceerd')
+    assert.equal(res.data.error, null)
+
+    const after = (await callBackfill('/api/state')).data
+    assert.equal(after.sale.date, '2026-12-12', 'de verkoopdatum komt uit de aangevulde inleiding')
+    assert.equal(after.ticketUrl, ANNOUNCEMENT_TICKET_URL, 'de verkooplink komt uit de kaart zelf')
+    const options2027 = after.edition.options.find((option) => option.id === '2027')
+    assert.equal(options2027.confirmed, 3, 'de drie namen zijn alsnog bevestigd')
+
+    const row = await db
+      .prepare('SELECT summary, links FROM news WHERE id = ?')
+      .bind('news-lege-kaart')
+      .first()
+    assert.match(row.summary || '', /Sam Fender/)
+    assert.match(row.links || '', /ticketmaster/)
+  } finally {
+    await mfBackfill.dispose()
+    officialServer.close()
+  }
+})
+
 test('de sprong van GESCHAT naar BEVESTIGD zet één keer de bel van de planner', async () => {
   // Het officiële bericht staat al in de lijst (buiten Ververs om toegevoegd),
   // dus de kaart springt bij de eerstvolgende stand — en dan hoort de bel er
@@ -875,11 +1020,75 @@ test('de bronregel leest de bronnen van de laatste verversing, met de foutreden 
       ['Festileaks', 'OOR'],
       'dezelfde namen als de verversing gebruikte',
     )
-    assert.equal(na.sources[0].official, false)
+    assert.ok(!('official' in na.sources[0]), 'de staat noemt niet meer of een bron officieel is')
     assert.ok(!na.sources[0].error, 'Festileaks antwoordde')
     assert.match(String(na.sources[1].error), /niet bereikbaar/, 'de dichte bron houdt zijn reden')
   } finally {
     await mf3.dispose()
     await new Promise((resolve) => eigenServer.close(resolve))
+  }
+})
+
+test('de app kijkt bij het openen zelf naar nieuws, maar niet vaker dan één keer per tien minuten', async () => {
+  // Eigen feedserver: deze test telt hoe vaak de bron echt bevraagd wordt.
+  let hits = 0
+  let feed = wrap(lowlandsArticle)
+  const server = createServer((req, res) => {
+    hits += 1
+    res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' })
+    res.end(feed)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${server.address().port}/feed/`
+
+  const mf10 = new Miniflare({
+    modules: true,
+    scriptPath: 'test/.test-worker.js',
+    compatibilityDate: '2026-08-06',
+    d1Databases: { DB: 'news-auto-' + Date.now() },
+    bindings: {
+      FREEBUFF_CLIENT_ID: 'test-client',
+      FREEBUFF_ISSUER: 'https://freebuff.com/oidc',
+      APP_ORIGIN: ORIGIN,
+      NEWS_FEED_URL: url,
+    },
+  })
+
+  try {
+    const call10 = async (path, { method = 'GET', payload } = {}) => {
+      const res = await mf10.dispatchFetch(ORIGIN + path, {
+        method,
+        headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-test-user': 'u1' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      })
+      return { status: res.status, data: await res.json().catch(() => ({})) }
+    }
+
+    await call10('/api/join', { method: 'POST', payload: { code: 'biddinghuizen2027', name: 'Eric' } })
+
+    // Zoals de app bij het openen doet: meteen kijken of er nieuws is.
+    const first = await call10('/api/news/refresh', { method: 'POST', payload: { auto: true } })
+    assert.equal(first.status, 200)
+    assert.equal(first.data.added, 1, 'de eerste automatische controle haalt het bericht op')
+    assert.equal(hits, 1)
+
+    // Binnen tien minuten: geen tweede ronde, dus ook geen tweede verzoek.
+    const extra = article(
+      'Lowlands 2027: nog een naam',
+      'https://festileaks.com/2026/11/nog-een-naam/',
+      'Tue, 17 Nov 2026 08:00:00 +0000',
+    )
+    feed = wrap(lowlandsArticle + extra)
+    const second = await call10('/api/news/refresh', { method: 'POST', payload: { auto: true } })
+    assert.equal(second.data.skipped, true, 'de rem houdt de tweede controle tegen')
+    assert.equal(hits, 1, 'de bron is niet opnieuw bevraagd')
+
+    // Handmatig Ververs slaat de rem over en ziet het nieuwe bericht wel.
+    const manual = await call10('/api/news/refresh', { method: 'POST' })
+    assert.equal(manual.data.added, 1)
+    assert.equal(hits, 2)
+  } finally {
+    await mf10.dispose()
+    await new Promise((resolve) => server.close(resolve))
   }
 })

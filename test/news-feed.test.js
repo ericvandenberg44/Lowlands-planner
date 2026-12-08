@@ -164,9 +164,21 @@ test('relatieve leeftijden omrekenen, en niets verzinnen bij onbekende tekst', (
   assert.equal(relativeDate('6 dagen geleden', '2026-11-16'), '2026-11-10')
   assert.equal(relativeDate('2 weken geleden', '2026-11-16'), '2026-11-02')
   assert.equal(relativeDate('3 maanden geleden', '2026-11-16'), '2026-08-18')
+  assert.equal(relativeDate('21 uur geleden', '2026-12-08'), '2026-12-07', 'uren tellen ook')
+  assert.equal(relativeDate('2 uur geleden', '2026-12-08T01:00:00Z'), '2026-12-07', 'met het ophaalmoment als ijkpunt')
+  assert.equal(relativeDate('30 minuten geleden', '2026-12-08T12:00:00Z'), '2026-12-08')
   assert.equal(relativeDate('', '2026-11-16'), '')
   assert.equal(relativeDate('ooit eens', '2026-11-16'), '')
   assert.equal(relativeDate('6 dagen geleden', 'geen datum'), '')
+})
+
+test('een verse officiële update met "21 uur geleden" valt niet weg', () => {
+  const html = `<div><a href="/updates/eerste-namen-en-start-kaarverkoop/" class="article-item"><div class="tag-label article-item__tag"><span>21 uur geleden</span></div><div class="article-item__inner"><h2>Eerste namen en start kaarverkoop</h2><div class="rich-text article-item__introduction" data-v-0fd2da1e><p>Sam Fender, BICEP en De Jeugd van Tegenwoordig zijn de eerste drie bevestigingen voor LL27!</p><p>De kaartverkoop start zaterdag 12 december om 10.00 uur via Ticketmaster.</p></div></div></a></div>`
+  const items = updateItems(html, '2026-12-08T08:00:00Z')
+  assert.equal(items.length, 1, 'de kaart met uren erop telt mee')
+  assert.equal(items[0].publishedAt, '2026-12-07')
+  assert.match(items[0].summary, /Sam Fender, BICEP en De Jeugd van Tegenwoordig/)
+  assert.match(items[0].summary, /12 december om 10\.00 uur/)
 })
 
 test('een terugblik op een oude editie is geen nieuws voor de planning', () => {
@@ -367,9 +379,21 @@ test('een bericht over de kaartverkoop van de komende editie wordt herkend', () 
     'zonder jaartal telt een bericht uit februari 2027 mee',
   )
   assert.equal(
-    ticketSaleNews({ title: 'Kaartverkoop Lowlands begint zaterdag', summary: '', publishedAt: '2026-11-20' }),
+    ticketSaleNews({ title: 'Kaartverkoop Lowlands begint zaterdag', summary: '', publishedAt: '2026-08-20' }),
     false,
-    'zonder jaartal en buiten het verkoopjaar niet',
+    'zonder jaartal en vóór september van het jaar daarvoor niet',
+  )
+  assert.equal(
+    ticketSaleNews(
+      {
+        title: 'Eerste namen en start kaartverkoop',
+        summary: 'De kaartverkoop start zaterdag 12 december om 10.00 uur.',
+        publishedAt: '2026-12-07',
+      },
+      { official: true },
+    ),
+    true,
+    'een decemberverkoop in het jaar vóór de editie telt mee, ook zonder jaartal',
   )
   assert.equal(
     ticketSaleNews({ title: 'Lowlands 2027: eerste namen onderweg', summary: '', publishedAt: '2026-11-10' }),
@@ -524,6 +548,12 @@ test('een datum telt alleen als hij bij de verkoopwoorden staat', () => {
     saleFactsFromText('De kaartverkoop voor Lowlands 2027 (20–22 augustus) begint op 6 februari 2027.'),
     { date: '2027-02-06', time: null },
   )
+  // Zonder jaartal hoort een decemberdatum bij het jaar vóór de editie: de
+  // verkoop voor Lowlands 2027 begon op 12 december 2026.
+  assert.deepEqual(
+    saleFactsFromText('De kaartverkoop start zaterdag 12 december om 10.00 uur via Ticketmaster.'),
+    { date: '2026-12-12', time: '10:00' },
+  )
   // Alleen een festivaldatum, zonder verkoopwoord in de buurt: geen datum.
   assert.equal(saleFactsFromText('Lowlands 2027 is van 20 tot 22 augustus.'), null)
   // Een verkoopwoord in een andere zin telt niet mee.
@@ -638,9 +668,9 @@ test('de bronregel haalt de namen uit de configuratie en de redenen uit het logb
   assert.deepEqual(
     line.sources,
     [
-      { name: 'lowlands.nl', official: true },
-      { name: '3voor12', official: false, error: 'HTTP 500' },
-      { name: 'jfk.nl', official: false },
+      { name: 'lowlands.nl' },
+      { name: '3voor12', error: 'HTTP 500' },
+      { name: 'jfk.nl' },
     ],
     'namen uit de configuratie: Festival Fans en NU.nl staan er niet meer in',
   )
@@ -651,7 +681,7 @@ test('zonder leesbaar logboek staan de namen er zonder reden', () => {
   for (const log of [null, '', 'geen json', '{}', '[]']) {
     const line = sourceLine(config, log)
     assert.equal(line.at, null)
-    assert.deepEqual(line.sources, [{ name: 'OOR', official: false }])
+    assert.deepEqual(line.sources, [{ name: 'OOR' }])
   }
   assert.deepEqual(sourceLine([], '{}'), { at: null, sources: [] })
 })

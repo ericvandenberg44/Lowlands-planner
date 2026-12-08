@@ -10,14 +10,20 @@ export const OFFICIAL_TICKETS_URL = 'https://lowlands.nl/tickets/ticketinformati
 // dat jaar, dus app en worker hoeven niet elk hun eigen 2027 te onthouden.
 export const TICKET_EDITION_YEAR = 2027
 
-// De verwachting: zaterdag 6 februari 2027 om 11:00 (Europe/Amsterdam, CET).
-// Onderbouwing: de zeven reguliere verkopen sinds 2019 begonnen alle op een
-// zaterdag in februari om 11:00. 6 februari 2027 is de eerste zaterdag van die
-// maand.
+// De aangekondigde verkoop: zaterdag 12 december 2026 om 10:00 via
+// Ticketmaster. Lowlands bevestigde hem op 7 december 2026 in het bericht
+// "Eerste namen en start kaarverkoop". De datum uit het nieuws gaat voor; deze
+// constante is dezelfde datum als de app (nog) geen nieuws heeft, zodat de klok
+// nooit naar de oude verwachting van februari telt.
 export const EXPECTED_SALE = {
-  date: `${TICKET_EDITION_YEAR}-02-06`,
-  time: '11:00',
+  date: '2026-12-12',
+  time: '10:00',
   seller: 'Ticketmaster',
+  source: {
+    title: 'Eerste namen en start kaarverkoop',
+    link: 'https://lowlands.nl/updates/eerste-namen-en-start-kaarverkoop/',
+    label: 'lowlands.nl, 7 december 2026',
+  },
 }
 
 // De verkoopmomenten zoals ze echt gemeld zijn. `date` is de openbare verkoop;

@@ -1,12 +1,23 @@
 // Lowlands Planner — client
 // Vijf beoordelingen met eigen kleuren, plus grijs voor "nog niet beoordeeld".
 import {
+  applyPackingCheck,
+  applyPackingMeta,
+  applyPackingQueue,
   dropOp,
   hereOp,
+  packingAddOp,
+  packingCheckOp,
+  packingEditOp,
+  packingMetaOp,
+  packingRemoveOp,
+  packingRestoreOp,
   pendingWalks,
   queueSummary,
   routeOp,
   shouldRetry,
+  wishAddOp,
+  wishRemoveOp,
   spotAddOp,
   spotRemoveOp,
   tentOp,
@@ -17,8 +28,18 @@ import {
 import { departureAdvice, leavePlan, noAdviceNote, originFor } from './leave.js'
 import { BIG_DEVIATION, worstStage } from './calibration.js'
 import { isUnconfirmedStatus } from './act-status.js'
+import { isProgramNews } from './program-news.js'
+import { wishGroups, wishesByUser, wishSignal, WISH_STATUS_RANK } from './wishes.js'
 import { EXTRA_PLACES, TENT } from './places.js'
 import { PACKING_SOURCE } from './packing.js'
+import {
+  packingCheckFor,
+  packingDuplicate,
+  packingMatches,
+  packingNote,
+  packingProgress,
+  packingTrash,
+} from './packing-view.js'
 import { dayTimelineHtml } from './day-timeline-view.js'
 import { walkDaySummary } from './dayplan.js'
 import { parseGpx } from './gpx.js'
@@ -68,6 +89,8 @@ import { LOWLANDS_DAYS, WEATHER_CACHE_KEY, WEATHER_FRESH_MS, forecastStatus, wea
 // De kaart zelf staat in weather-card.js, zodat de preview met verzonnen cijfers
 // precies dezelfde kaart toont als het dashboard.
 import { weatherCardHtml } from './weather-card.js'
+import { homeStage, startCountdown } from './home-plan.js'
+import { nsPlannerUrl, TRAIN_WINDOW, TRAINS_CACHE_KEY, TRAINS_FRESH_MS, TRAINS_SOURCE } from './trains.js'
 
 // De wachtrij van offline ingevoerde beoordelingen, keuzes en notities. Deze
 // sleutel staat bewust bovenaan: de startcode leest hem al voordat de rest van
@@ -78,9 +101,9 @@ const QUEUE_KEY = 'll27:queue'
 // sleutel: de startcode leest hem al meteen, de functies staan verderop.
 let walkClockTimer = null
 
-// De aftelklok van de kaartverkoop telt per seconde door zonder de pagina
-// opnieuw te bouwen.
-let ticketTimer = null
+// De aftelling (kaartverkoop en het begin van Lowlands) loopt per seconde door
+// zonder de pagina opnieuw te bouwen.
+let countdownTimer = null
 
 const LEVELS = [
   { score: 5, label: 'Favoriet', color: '#a855f7' },
@@ -214,6 +237,22 @@ const state = {
   newsForm: false,
   newsKind: 'nieuws',
   newsDraft: { title: '', summary: '', date: todayISO(), source: '', alert: false },
+  // Wat je in het wensveld typt; in de staat, zodat een verversing het niet wist.
+  wishDraft: '',
+  wishGenre: '',
+  // De wensenlijst hangt achter een knop op de artiestentab, niet op het dashboard.
+  wishlistOpen: false,
+  packingEdit: false,
+  packingAdd: false,
+  packingBusy: false,
+  packingDraft: { label: '', group: '', for: 'shared' },
+  packingQuery: '',
+  packingFilter: 'alles',
+  packingCollapsed: new Set(),
+  packingUndo: null,
+  // Een eigen item hernoemen of van een notitie voorzien: welk item open staat.
+  packingItemEdit: null,
+  packingTrashOpen: false,
   // Plekken op de kaart: soort, of je aan het tikken bent, vanaf welke plek de
   // afstand geldt, en welke plek op verwijderen wacht.
   spotKind: 'wc',
@@ -227,6 +266,10 @@ const state = {
 // verwachting van buiten, die ook zonder bereik uit de opslag komt.
 let weather = { loading: false, payload: null, at: null, error: null, nextTry: 0 }
 
+// De treinreis van de vrijdagochtend komt van buiten (Transitous) en hoort
+// net als het weer niet bij de gedeelde staat.
+let trains = { loading: false, trips: [], at: null, date: null, error: null, nextTry: 0 }
+
 const $app = () => document.getElementById('app')
 
 // Na de staat, want deze helper leest hem. Stond hij erboven, dan was `state`
@@ -235,6 +278,20 @@ function editionOption(id) {
   const options = (state.data && state.data.edition && state.data.edition.options) || []
   return options.find((o) => o.id === id) || null
 }
+
+// De invoervelden van de paklijst die een achtergrondverversing niet onder je
+// vingers mag weghalen: de focus (en bij tekst de cursor) komt na de render
+// terug. Zo blijft het bewerkformulier staan terwijl er verse data binnenkomt.
+// Boven de boot, want die roept render() al aan tijdens het laden van dit bestand.
+const FORM_FIELDS = new Set([
+  'packing-new',
+  'packing-search',
+  'packing-group',
+  'packing-for',
+  'packing-edit-label',
+  'packing-edit-group',
+  'packing-edit-note',
+])
 
 /* ------------------------------- boot ------------------------------------ */
 
@@ -245,7 +302,7 @@ walkClockTick()
 loadCache()
 readWeatherCache()
 render()
-fetchState()
+fetchState().then(checkForNews)
 
 // Elke tabwissel en elk open detailpaneel is een stap in de geschiedenis. Zo
 // blijft de terugknop op Android en de veegbeweging op iOS binnen de app in
@@ -287,8 +344,24 @@ document.addEventListener(
   true,
 )
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !state.authRequired) fetchState(true)
+  if (state.authRequired) return
+  if (document.visibilityState !== 'visible') {
+    // De app gaat naar de achtergrond of dicht: wat er nu in de lijst staat is
+    // gezien. Bij het volgende bezoek zijn alleen de berichten daarna nieuw.
+    storeNewsSeen()
+    return
+  }
+  // Terug uit de achtergrond is ook "de app weer open": eerst de staat ophalen,
+  // want een mislukte poging van net zette `state.offline` op true en dan zou de
+  // nieuwscontrole overslaan terwijl het bereik al terug is. Daarna kijken of er
+  // nieuws is; de server doet dat hooguit één keer per tien minuten.
+  fetchState(true).then(checkForNews)
 })
+// En terwijl de app open blijft: elk half uur. Staat hij op de achtergrond, dan
+// slaat deze ronde over; bij terugkomst doet de tabwissel hierboven het al.
+setInterval(() => {
+  if (document.visibilityState === 'visible') checkForNews()
+}, 30 * 60000)
 
 // Bereik terug: eerst de wachtrij wegschrijven, dan pas verversen.
 window.addEventListener('online', () => {
@@ -347,6 +420,10 @@ async function fetchState(silent = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const data = await res.json()
     state.data = data
+    // De cache bewaart de serverstand, niet de lokale wachtrij eroverheen: bij
+    // het starten legt applyQueueToState() die er opnieuw op.
+    localStorage.setItem('ll27:state', JSON.stringify(data))
+    localStorage.setItem('ll27:state-at', new Date().toISOString())
     applyQueueToState()
     notifyNewTips(data)
     DAYS = buildDays(data.festival)
@@ -361,8 +438,6 @@ async function fetchState(silent = false) {
       return
     }
     state.day = defaultDay(data)
-    localStorage.setItem('ll27:state', JSON.stringify(data))
-    localStorage.setItem('ll27:state-at', new Date().toISOString())
     // Staat het detailpaneel open, dan niet opnieuw opbouwen: dan sprong de lijst
     // terug naar boven en raakte je de plek in je notitie kwijt. De verse data
     // staat klaar en verschijnt zodra je het paneel sluit.
@@ -373,6 +448,69 @@ async function fetchState(silent = false) {
     if (!silent) render()
   } finally {
     state.syncing = false
+  }
+}
+
+// Bij het openen van de app meteen kijken of er nieuws is, in plaats van
+// wachten tot iemand op Ververs tikt. De server doet dit hooguit één keer per
+// tien minuten, zodat twee telefoons die samen openen de bronnen niet dubbel
+// belasten. Lukt het niet, dan blijft het bij wat je al ziet.
+//
+// De drie aanleidingen (openen, terug uit de achtergrond, elk half uur) kunnen
+// elkaar net raken. De rem op de server leest de vorige controle pas als die
+// klaar is, dus twee rondes naast elkaar zouden allebei de bronnen langsgaan;
+// daarom doet deze vlag dat niet.
+let checkingNews = false
+async function checkForNews() {
+  if (checkingNews || !state.data?.me || state.offline || withoutNetwork()) return
+  checkingNews = true
+  try {
+    const res = await post('/api/news/refresh', { auto: true })
+    // Niets nieuws, een rem die de server zelf oplegde, of een fout: stil blijven.
+    if (!res || res.error || !res.added) return
+    await fetchState(true)
+    announceNewNews(res.added)
+  } finally {
+    checkingNews = false
+  }
+}
+
+// Een nieuw bericht over een wens is meer dan een nieuw bericht: dat is waar je
+// op zat te wachten. Bevestigd gaat voor een gerucht, en de melding zegt meteen
+// welke artiest het is. Zonder wens in het nieuws blijft de gewone melding staan.
+function announceNewNews(added) {
+  if (!added) return
+  const wish = wishBreaking()
+  if (!wish) {
+    toast(`${added} nieuw bericht${added === 1 ? '' : 'en'} over Lowlands`)
+    return
+  }
+  const confirmed = wish.signal.status === 'bevestigd'
+  toast(
+    `${added} nieuw bericht${added === 1 ? '' : 'en'} — ${confirmed ? `${wish.name} staat in de line-up` : `gerucht over ${wish.name}`}`,
+  )
+  systemNotification(
+    confirmed ? `Lowlands: ${wish.name}` : `Gerucht over ${wish.name}`,
+    confirmed
+      ? 'Staat in de line-up volgens het nieuws.'
+      : 'Er is een nieuw bericht over een artiest op je wenslijst; het is nog niet bevestigd.',
+  )
+}
+
+// "Gezien" bij het verlaten van de app. keepalive, zodat het verzoek ook wordt
+// afgemaakt als de pagina al weg is; lukt het niet, dan blijft het merkteken
+// staan tot het volgende bezoek — geen ramp.
+function storeNewsSeen() {
+  if (!state.data || !state.data.me) return
+  try {
+    fetch('/api/news/seen', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ news: true }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch {
+    // Geen verbinding: dan telt het volgende bezoek opnieuw.
   }
 }
 
@@ -414,6 +552,14 @@ function render({ keepScroll = false } = {}) {
   // achtergrondverversing; alleen bij het wisselen van tab of dag beginnen we boven.
   const pageScroll = keepScroll ? window.scrollY : 0
   const gridScroll = keepScroll ? (document.querySelector('.grid-wrap')?.scrollLeft ?? 0) : 0
+  // Een achtergrondverversing mag het toevoegveld niet onder je vingers
+  // weghalen: bewaar focus en cursor en zet ze na de render terug.
+  const active = document.activeElement
+  const formFocus = active && FORM_FIELDS.has(active.id) ? active.id : null
+  const formCaret =
+    formFocus && typeof active.selectionStart === 'number'
+      ? { start: active.selectionStart, end: active.selectionEnd }
+      : null
   if (state.authRequired) {
     $app().innerHTML = authView()
     return
@@ -432,8 +578,16 @@ function render({ keepScroll = false } = {}) {
     if (next) next.scrollTop = sheetScroll
   }
   bindFocus()
-  ticketTick()
+  if (formFocus) {
+    const field = document.getElementById(formFocus)
+    if (field) {
+      field.focus()
+      if (formCaret && field.setSelectionRange) field.setSelectionRange(formCaret.start, formCaret.end)
+    }
+  }
+  countdownTick()
   loadWeather()
+  loadTrains()
   scrollSchemaToNow()
   if (keepScroll) {
     if (pageScroll) window.scrollTo(0, pageScroll)
@@ -454,9 +608,11 @@ function shellView() {
           ? onsView()
           : state.tab === 'plattegrond'
             ? plattegrondView()
-            : state.tab === 'instellingen'
-              ? instellingenView()
-              : dashboardView()
+            : state.tab === 'paklijst'
+              ? paklijstView()
+              : state.tab === 'instellingen'
+                ? instellingenView()
+                : dashboardView()
   return `
     ${topbarView(unread)}
     <main>${view}</main>
@@ -471,6 +627,7 @@ function topbarView(unread) {
   const partner = partnerName()
   const pending = state.data.edition && state.data.edition.pendingSwitch
   const alerts = unreadNewsAlerts()
+  const wish = wishBreaking()
 
   return `
     <header class="topbar">
@@ -501,6 +658,17 @@ function topbarView(unread) {
           : ''
       }
       ${
+        wish
+          ? `<button class="change-banner wish-${wish.signal.status}" data-act="wishes">
+              <span>${wish.signal.status === 'bevestigd' ? '🎯' : '👀'}</span>
+              <span><b>${esc(wish.name)}</b> ${
+                wish.signal.status === 'bevestigd' ? 'staat in de line-up' : '— gerucht over Lowlands'
+              }</span>
+              <span class="chev">›</span>
+            </button>`
+          : ''
+      }
+      ${
         alerts.length
           ? `<button class="change-banner" data-act="tab" data-tab="dashboard">
               <span>🔔</span>
@@ -523,14 +691,19 @@ function topbarView(unread) {
 }
 
 function navView() {
+  // Het cijfer op het Dashboard telt wat er sinds je vorige bezoek bij kwam. Zijn
+  // er geen nieuwe berichten, dan staat er het aantal waarschuwingen (de bel
+  // heeft bovenaan al een eigen balk).
   const alerts = unreadNewsAlerts().length
+  const fresh = newNewsCount()
   const tabs = [
-    ['dashboard', '🏠', 'Dashboard', alerts],
+    ['dashboard', '🏠', 'Dashboard', fresh || alerts],
     ['artiesten', '🎤', 'Artiesten'],
-    ['schema', '🗓️', 'Blokkenschema'],
-    ['ons', '👥', 'Ons programma'],
-    ['plattegrond', '🗺️', 'Plattegrond'],
-    ['instellingen', '⚙️', 'Instellingen'],
+    ['schema', '🗓️', 'Schema'],
+    ['ons', '👥', 'Ons'],
+    ['plattegrond', '🗺️', 'Kaart'],
+    ['paklijst', '🎒', 'Paklijst'],
+    ['instellingen', '⚙️', 'Opties'],
   ]
   return `<nav class="nav">${tabs
     .map(
@@ -569,16 +742,13 @@ function dayChips() {
 /* ------------------------------- aanloop -------------------------------- */
 
 // Eén korte regel in de merkkaart, in plaats van een eigen kaart onder de hero.
+// De aftelling gaat naar het echte begin: vrijdag 10:00 op de eerste dag.
 function countdownLine() {
   const festival = state.data.festival
-  const start = new Date(festival.startDate + 'T12:00:00+02:00')
   const end = new Date(festival.endDate + 'T23:59:59+02:00')
-  const now = new Date()
-  if (now > end) return `Oefenstand · ${festival.name} is geweest`
-  const days = Math.ceil((start - now) / 86400000)
-  if (days > 1) return `Nog ${days} dagen`
-  if (days >= 0) return 'Het is bijna zover'
-  return 'Het is nu'
+  if (Date.now() > end.getTime()) return `Oefenstand · ${festival.name} is geweest`
+  const parts = startCountdown(festival.startDate)
+  return parts ? parts.text : ''
 }
 
 // De vraag die komt zodra er een bevestigde act voor de volgende editie in de app staat.
@@ -616,7 +786,7 @@ function brandHero() {
     <span class="hero-kicker">A campingflight to</span>
     <strong class="wordmark hero-word">LOWLANDS</strong>
     <span class="hero-sub">${esc(festival.name)} · ${esc(dateRange(festival))} · ${esc(festival.location)}</span>
-    <span class="hero-count">${esc(countdownLine())}</span>
+    <span class="hero-count" id="hero-count">${esc(countdownLine())}</span>
   </div>`
 }
 
@@ -654,9 +824,9 @@ function ticketHistoryRow(entry) {
 }
 
 // De officiële datum komt uit het nieuws van lowlands.nl; is die er niet, dan
-// blijft het bij de verwachting uit tickets.js.
+// blijft het bij de aangekondigde datum uit tickets.js (12 december 2026).
 function officialSale() {
-  return officialFromState(state.data && state.data.sale)
+  return officialFromState(state.data && state.data.sale) || EXPECTED_SALE
 }
 
 // De kaartverkoop: een verwachting met aftelklok, en de echte momenten sinds
@@ -664,7 +834,7 @@ function officialSale() {
 // staat er met zoveel woorden dat lowlands.nl nog niets heeft gemeld.
 function ticketCard() {
   const stateSale = state.data && state.data.sale
-  const official = officialFromState(stateSale)
+  const official = officialFromState(stateSale) || EXPECTED_SALE
   const status = saleStatus(Boolean(official))
   const target = official || EXPECTED_SALE
   const parts = countdownParts(Date.now(), saleMoment(target))
@@ -754,6 +924,12 @@ function paintCountdown() {
   if (!parts) return false
   el.setAttribute('aria-label', `${countdownText(parts)} ${status.countdown}`)
   if (parts.started) {
+    // Alleen een bevestigde verkoop laat de kaart verdwijnen; zonder officiële
+    // datum blijft de schatting eerlijk staan, ook als die voorbij is.
+    if (official) {
+      render({ keepScroll: true })
+      return false
+    }
     if (!el.classList.contains('started')) {
       el.classList.add('started')
       el.innerHTML = `<span class="ticket-started">${esc(status.started)}</span>`
@@ -771,12 +947,26 @@ function paintCountdown() {
   return true
 }
 
-function ticketTick() {
-  if (!document.getElementById('ticket-countdown') || ticketTimer) return
-  ticketTimer = setInterval(() => {
-    if (!paintCountdown()) {
-      clearInterval(ticketTimer)
-      ticketTimer = null
+// De hero-regel telt tot het begin van Lowlands: vrijdag 10:00.
+function paintHeroCountdown() {
+  const el = document.getElementById('hero-count')
+  if (!el) return false
+  const text = countdownLine()
+  if (el.textContent !== text) el.textContent = text
+  return true
+}
+
+// Eén tik per seconde voor beide tellers; stopt zodra geen van de twee in beeld
+// is. De kaartverkoop ruimt zichzelf op als de bevestigde verkoop begonnen is.
+function countdownTick() {
+  if (countdownTimer) return
+  if (!document.getElementById('ticket-countdown') && !document.getElementById('hero-count')) return
+  countdownTimer = setInterval(() => {
+    const ticket = paintCountdown()
+    const hero = paintHeroCountdown()
+    if (!ticket && !hero) {
+      clearInterval(countdownTimer)
+      countdownTimer = null
     }
   }, 1000)
 }
@@ -784,7 +974,10 @@ function ticketTick() {
 // Een verborgen tab krijgt van de browser veel minder tikken; bij terugkomst
 // staat de klok meteen weer goed.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') paintCountdown()
+  if (document.visibilityState === 'visible') {
+    paintCountdown()
+    paintHeroCountdown()
+  }
 })
 
 /* --------------------------------- weer ---------------------------------- */
@@ -847,10 +1040,71 @@ function weatherCard() {
   return weatherCardHtml({ status, days, at: weather.at, error: weather.error })
 }
 
+/* --------------------------------- trein --------------------------------- */
+
+// De laatste reisadviezen bewaren, zodat de kaart ook zonder bereik iets zegt.
+function readTrainsCache(date) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRAINS_CACHE_KEY) || 'null')
+    if (raw && raw.date === date && Array.isArray(raw.trips) && raw.at) {
+      trains.trips = raw.trips
+      trains.at = raw.at
+      trains.date = date
+    }
+  } catch {
+    // Kapotte opslag: dan gewoon opnieuw vragen.
+  }
+}
+
+// Alleen in de laatste week, en daarna zes uur uit de opslag. De bron is
+// Transitous (open ov-data); zonder antwoord blijft de kaart eerlijk leeg.
+async function loadTrains(force = false) {
+  const festival = state.data && state.data.festival
+  if (!festival || trains.loading) return
+  const stage = homeStage({ startDate: festival.startDate, endDate: festival.endDate, sale: state.data.sale })
+  if (!stage.weekBefore) return
+  const date = festival.startDate
+  if (trains.date !== date) readTrainsCache(date)
+  const fresh = trains.date === date && Date.parse(trains.at || '') > Date.now() - TRAINS_FRESH_MS
+  if (!force && fresh) return
+  if (!force && Date.now() < trains.nextTry) return
+  trains.loading = true
+  try {
+    const res = await fetch(`/api/trains?date=${encodeURIComponent(date)}`, { headers: { accept: 'application/json' } })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    if (data && data.error) throw new Error(data.error)
+    trains = {
+      ...trains,
+      loading: false,
+      trips: Array.isArray(data && data.trips) ? data.trips : [],
+      at: (data && data.at) || new Date().toISOString(),
+      date,
+      error: null,
+      nextTry: 0,
+    }
+    try {
+      localStorage.setItem(TRAINS_CACHE_KEY, JSON.stringify({ date, at: trains.at, trips: trains.trips }))
+    } catch {
+      // Zonder opslag werkt de kaart ook; hij vraagt dan opnieuw.
+    }
+  } catch (err) {
+    trains = { ...trains, loading: false, error: (err && err.message) || 'onbekend', nextTry: Date.now() + 30 * 60 * 1000 }
+  }
+  if (state.data) render({ keepScroll: true })
+}
+
 /* ------------------------------ dashboard -------------------------------- */
 
 function dashboardView() {
-  const partner = partnerName()
+  // De volgorde volgt de kalender: de kaartverkoop verdwijnt als die echt
+  // begonnen is, in de laatste week staan weer en trein bovenaan en vanaf de
+  // eerste festivaldag de wijzigingen direct onder het weer.
+  const stage = homeStage({
+    startDate: state.data.festival.startDate,
+    endDate: state.data.festival.endDate,
+    sale: state.data.sale,
+  })
   // Geruchten zijn geen artiesten: alle tellingen hieronder gaan over wat er
   // bevestigd is. Het aantal geruchten staat er los bij.
   const confirmed = confirmedActs()
@@ -863,14 +1117,16 @@ function dashboardView() {
 
   return `
     ${brandHero()}
-    ${ticketCard()}
+    ${stage.saleStarted ? '' : ticketCard()}
     ${weatherCard()}
+    ${stage.programNews ? programChangesCard() : ''}
+    ${stage.weekBefore ? trainCard() : ''}
     <div class="section-title"><b>Nieuws &amp; geruchten</b> · wat er speelt</div>
     ${nieuwsView()}
     ${liveCard()}
     ${hereCard()}
     ${tentCard()}
-    ${packingCard()}
+    ${packingSummary()}
     ${tipsCard()}
     <div class="stat-strip">
       <span><b>${favs.length}</b> Favorieten</span>
@@ -880,6 +1136,119 @@ function dashboardView() {
       <span><b>${rumors.length}</b> Geruchten</span>
     </div>
   `
+}
+
+// Vanaf de eerste festivaldag: alles wat er over de programmering binnenkomt.
+// De wijzigingen komen uit de import (tijd, podium, status, afgelast, nieuw);
+// daar komen de officiële berichten van lowlands.nl bij die echt over de
+// programmering gaan (afzegging, verzetting, nieuwe namen of een act uit de
+// line-up). Overige berichten blijven in de nieuwslijst eronder staan, zodat
+// dit blok geen tweede nieuwslijst wordt.
+function programNewsItems() {
+  const kinds = { new: 'nieuw', time: 'tijd', stage: 'podium', status: 'status', cancel: 'afgelast' }
+  const changes = ((state.data && state.data.changes) || []).map((c) => ({
+    at: String(c.created_at || ''),
+    label: kinds[c.kind] || 'gewijzigd',
+    name: c.act_name,
+    text: c.detail,
+    url: '',
+    source: '',
+    isNew: Boolean(c.isNew),
+  }))
+  // Alleen berichten van na de eerste festivaldag: dat is wat er tijdens het
+  // festival aan nieuws bijkomt. De datum is een kalenderdatum, dus de sortering
+  // gebruikt het midden van die dag — getoond wordt alleen de datum zelf.
+  const names = ((state.data && state.data.acts) || [])
+    .filter((a) => !isUnconfirmed(a))
+    .map((a) => a.name)
+    .filter(Boolean)
+  const official = ((state.data && state.data.news) || [])
+    .filter((n) => n.kind === 'nieuws')
+    .filter((n) => String(n.published_at || n.created_at || '').slice(0, 10) >= state.data.festival.startDate)
+    .filter((n) => isProgramNews(n, names))
+    .map((n) => ({
+      at: `${String(n.published_at || n.created_at || '').slice(0, 10)}T12:00:00Z`,
+      label: 'nieuws',
+      name: n.title,
+      text: n.summary || '',
+      url: n.source_url || '',
+      source: n.source_label || '',
+      isNew: false,
+    }))
+  return [...changes, ...official].sort((a, b) => (a.at < b.at ? 1 : -1))
+}
+
+function programNewsRow(item) {
+  const when = item.label === 'nieuws' ? newsDate(item.at.slice(0, 10)) : shortDate(item.at)
+  const name = item.url
+    ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.name)}</a>`
+    : esc(item.name)
+  return `<li><span class="who-badge" style="background:${
+    item.isNew ? 'rgba(255,61,139,.25)' : 'rgba(255,255,255,.08)'
+  }">${esc(item.label)}</span><span>${name}${item.text ? ` · ${esc(item.text)}` : ''}<br /><span class="hint">${esc(
+    when,
+  )}${item.source ? ` · ${esc(item.source)}` : ''}</span></span></li>`
+}
+
+function programChangesCard() {
+  const items = programNewsItems()
+  const unread = items.filter((item) => item.isNew).length
+  const shown = items.slice(0, 20)
+  return `<div class="card program-changes" style="margin-top:12px">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Programma · wijzigingen en afzeggingen</span>
+      ${unread ? `<span class="ticket-badge official">${unread} nieuw</span>` : ''}
+    </div>
+    ${
+      shown.length
+        ? `<ul class="list-plain">${shown.map(programNewsRow).join('')}</ul>`
+        : `<p class="hint" style="margin:0">Nog geen wijzigingen of officiële berichten over de programmering. Geruchten staan in de nieuwslijst.</p>`
+    }
+    ${
+      items.length > shown.length
+        ? `<p class="hint" style="margin:8px 0 0">Nog ${items.length - shown.length} meer in <b>Nieuws &amp; geruchten</b> hieronder en in <b>Instellingen → Wijzigingen</b>.</p>`
+        : ''
+    }
+    <p class="hint" style="margin:10px 0 0">Wijzigingen komen uit de import; officiële berichten over de programmering van lowlands.nl staan met bron en datum erbij. Alle overige berichten staan in Nieuws &amp; geruchten hieronder. Kort voor een optreden geldt het schema in de app.</p>
+  </div>`
+}
+
+// In de laatste week: de echte reistijden van de vrijdagochtend, uit
+// Transitous (open ov-data). De bron staat eronder; zonder antwoord blijft de
+// kaart leeg in plaats van met verzonnen tijden.
+function trainCard() {
+  const date = state.data.festival.startDate
+  const trips = trains.trips
+  const list = trips.length
+    ? `<ul class="list-plain train-list">${trips
+        .map(
+          (t) =>
+            `<li class="train-trip"><b>${esc(t.departure)} → ${esc(t.arrival)}</b> <span class="hint">${
+              t.transfers
+                ? `${t.transfers} overstap${t.transfers === 1 ? '' : 'pen'}${t.via.length ? ` in ${esc(t.via.join(', '))}` : ''}`
+                : 'rechtstreeks'
+            }${t.minutes ? ` · ${t.minutes} min` : ''}${t.lines.length ? ` · ${esc(t.lines.join(' · '))}` : ''}</span></li>`,
+        )
+        .join('')}</ul>`
+    : trains.error
+      ? `<p class="hint" style="margin:0">De reistijden konden niet worden opgehaald (${esc(trains.error)}).</p>`
+      : trains.at
+        ? '<p class="hint" style="margin:0">De bron geeft voor deze ochtend nog geen reistijden.</p>'
+        : '<p class="hint" style="margin:0">Reistijden ophalen…</p>'
+  return `<div class="card train-card" style="margin-top:12px">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Trein · ${esc(saleDayLabel(date))}</span>
+      <button class="chip" style="padding:4px 10px;font-size:12px" data-act="trains-refresh">Ververs</button>
+    </div>
+    <p class="ticket-when"><b>Zutphen → Lelystad Centrum</b> <span class="hint">vrijdagochtend, vanaf ${esc(
+      TRAIN_WINDOW.from,
+    )}</span></p>
+    ${list}
+    <p class="hint" style="margin:10px 0 0">Bron: <a href="${esc(TRAINS_SOURCE.url)}" target="_blank" rel="noopener noreferrer">${esc(
+      TRAINS_SOURCE.label,
+    )}</a> · ${esc(TRAINS_SOURCE.detail)}${trains.at ? ` · opgehaald ${esc(timeAgo(trains.at))}` : ''}. Planning volgens de dienstregeling van nu; NS kan tijden wijzigen, controleer kort voor vertrek.</p>
+    <p style="margin:10px 0 0"><a class="btn ghost" href="${esc(nsPlannerUrl(date))}" target="_blank" rel="noopener noreferrer">↗ NS-reisplanner</a></p>
+  </div>`
 }
 
 // Wat speelt er nu, en wat is het eerstvolgende optreden dat jullie hebben
@@ -933,54 +1302,427 @@ function requestFix(callback) {
   )
 }
 
-// De tent terugvinden: één gedeeld punt op de camping. Binnen 5 meter zegt de
-// app dat je er staat — en als de meting daar te grof voor is, zegt hij dat
-// erbij in plaats van te doen alsof het klopt.
 // Paklijst: overgenomen van Festileaks, met de bron erbij. Wat je afvinkt zien
 // jullie beiden, en het blijft staan als de app een nieuwe versie van de lijst
 // binnenhaalt.
-function packingCard() {
-  const list = (state.data && state.data.packing) || []
-  if (!list.length) return ''
-  const done = list.filter((item) => item.checked).length
-  const groups = []
-  for (const item of list) {
-    let group = groups.find((g) => g.group === item.group_label)
-    if (!group) {
-      group = { group: item.group_label, items: [] }
-      groups.push(group)
-    }
-    group.items.push(item)
+// De serverstand met de offline-wachtrij eroverheen. Zo zie je een item dat je
+// in de tent toevoegde meteen, en verdwijnt iets dat je daar weghaalde meteen.
+function packingUsers() {
+  return (state.data && state.data.users) || []
+}
+
+function packingMe() {
+  return (state.data && state.data.me) || null
+}
+
+// Staat dit item zelf nog in de wachtrij (offline toegevoegd)? Dan gaat een
+// vinkje, keuze of bewerking achter die toevoeging aan in plaats van naar de
+// server, want de server kent het item nog niet.
+function packingQueuedAdd(id) {
+  return state.queue.some((op) => op.type === 'packing-add' && String(op.payload.id) === String(id))
+}
+
+function packingUser(id) {
+  return packingUsers().find((user) => user.id === id) || null
+}
+
+function packingList() {
+  const base = (state.data && state.data.packing) || []
+  const me = packingMe()
+  const list = state.queue.some((op) => op.type && op.type.startsWith('packing'))
+    ? applyPackingQueue(base, state.queue, me, packingUsers())
+    : base
+  // Een oude cache of een offline toegevoegd item heeft nog niet alle velden.
+  // Zo werkt dezelfde regel ook voordat de server de nieuwe stand heeft gestuurd.
+  return list.map((item) => ({
+    ...item,
+    scope: item.scope || 'shared',
+    owner_id: item.owner_id || null,
+    buy: item.buy ? 1 : 0,
+    checks: item.checks || [],
+  }))
+}
+
+// Wat de prullenbak van een item laat zien. Ook een item dat je offline
+// weghaalde, staat daar meteen met zijn naam, groep en notitie.
+function packingTrashInfo(item) {
+  if (!item) return null
+  return {
+    label: item.label,
+    group_label: item.group_label,
+    note: item.note || null,
+    custom: item.custom ? 1 : 0,
   }
+}
+
+// Een bestaand item aanwijzen in plaats van het nog eens toe te voegen: het
+// formulier gaat dicht, de zoekopdracht en het filter vallen weg en de groep
+// klapt open, zodat je het item meteen ziet.
+function packingRevealItem(item) {
+  state.packingAdd = false
+  state.packingQuery = ''
+  state.packingFilter = 'alles'
+  if (item && item.group_label) state.packingCollapsed.delete(item.group_label)
+}
+
+function packingRequired(item, users) {
+  if (item.scope === 'owner') {
+    const owner = users.find((user) => user.id === item.owner_id)
+    return owner ? [owner] : []
+  }
+  return item.scope === 'both' ? users : []
+}
+
+function packingChecksFor(item, users) {
+  const current = new Map((item.checks || []).map((check) => [String(check.user_id), check]))
+  return packingRequired(item, users).map((user) => {
+    const check = current.get(String(user.id))
+    return {
+      user_id: user.id,
+      name: user.name,
+      checked: Boolean(check && check.checked),
+    }
+  })
+}
+
+function paklijstView() {
+  const list = packingList()
+  if (!list.length) return '<div class="empty">De paklijst wordt nog geladen.</div>'
+  const users = packingUsers()
+  const me = packingMe()
+  // Wat de server al verborg, plus wat je op dit toestel weghaalde maar nog
+  // niet verzond: dat staat er meteen in, anders kun je het zonder bereik niet
+  // terugzetten.
+  const trash = packingTrash(state.data && state.data.packingTrash, state.queue)
+  const stats = packingProgress(list, users)
+  const groups = new Map()
+  for (const item of list) {
+    if (!groups.has(item.group_label)) groups.set(item.group_label, [])
+    groups.get(item.group_label).push(item)
+  }
+  const labels = [...groups.keys()]
+  const query = state.packingQuery.trim()
+  const filtering = Boolean(query) || state.packingFilter !== 'alles'
+  const matches = (item) => packingMatches(item, { query, filter: state.packingFilter, meId: me && me.id })
+  const visible = list.filter(matches)
+  const percent = stats.total ? Math.round((stats.done / stats.total) * 100) : 0
+  const filters = [
+    ['alles', 'Alles'],
+    ['open', 'Nog te gaan'],
+    ['mijn', 'Mijn spullen'],
+    ['kopen', 'Te kopen'],
+  ]
   return `
-    <section class="card packing">
-      <div class="section-title"><b>Paklijst</b> · ${done} van ${list.length}</div>
-      <p class="hint" style="margin-top:0">Overgenomen van
-        <a href="${esc(PACKING_SOURCE.url)}" target="_blank" rel="noreferrer">${esc(PACKING_SOURCE.label)}</a>.
-        Wat je afvinkt, zien jullie beiden.</p>
-      <details class="packing-list"${done && done < list.length ? ' open' : ''}>
-        <summary>${done === list.length ? 'Alles afgevinkt' : `${list.length - done} nog te gaan`}</summary>
-        ${groups
+    <div class="section-title" style="margin-top:0"><b>Paklijst</b> · ${stats.done}/${stats.total} items${
+      stats.buy ? ` · ${stats.buy} te kopen` : ''
+    }</div>
+    <div class="packing-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${stats.total}" aria-valuenow="${stats.done}" aria-label="${percent}% ingepakt"><span style="width:${percent}%"></span></div>
+    ${
+      stats.personal && stats.people.length
+        ? `<div class="packing-people">${stats.people
+            .map((person) => `<span>${esc(person.name)} ${person.done}/${person.total}</span>`)
+            .join('')}</div>`
+        : ''
+    }
+    <p class="hint" style="margin-top:0">Wat je afvinkt, zien jullie beiden. Alles is standaard gedeeld; zet een item op
+      <b>Allebei</b> of op een naam via <b>Bewerken</b>. De eerste zeven groepen komen van
+      <a href="${esc(PACKING_SOURCE.url)}" target="_blank" rel="noreferrer">${esc(PACKING_SOURCE.label)}</a>;
+      <b>Vaak vergeten</b> is onze aanvulling.</p>
+    <div class="packing-actions">
+      <button class="btn ghost" data-act="packing-add-open">+ Item toevoegen</button>
+      <button class="btn ghost" data-act="packing-edit">${state.packingEdit ? 'Klaar' : 'Bewerken'}</button>
+    </div>
+    ${
+      state.packingAdd
+        ? `<div class="card packing-add">
+            <label class="label" for="packing-new" style="margin-top:0">Wat wil je toevoegen?</label>
+            <input class="field" id="packing-new" maxlength="120" autocomplete="off" placeholder="Bijv. extra batterijen" value="${esc(
+              state.packingDraft.label,
+            )}" />
+            <label class="label" for="packing-group">In welke groep?</label>
+            <select class="field" id="packing-group">
+              ${labels
+                .map(
+                  (label) =>
+                    `<option value="${esc(label)}"${label === state.packingDraft.group ? ' selected' : ''}>${esc(label)}</option>`,
+                )
+                .join('')}
+            </select>
+            <label class="label" for="packing-for">Voor wie?</label>
+            <select class="field" id="packing-for">
+              <option value="shared"${state.packingDraft.for === 'shared' ? ' selected' : ''}>Samen (één vinkje)</option>
+              <option value="both"${state.packingDraft.for === 'both' ? ' selected' : ''}>Allebei (een vinkje per persoon)</option>
+              ${users
+                .map(
+                  (user) =>
+                    `<option value="owner:${esc(user.id)}"${
+                      state.packingDraft.for === `owner:${user.id}` ? ' selected' : ''
+                    }>Alleen ${esc(user.name)}</option>`,
+                )
+                .join('')}
+            </select>
+            <div class="packing-add-actions">
+              <button class="btn" data-act="packing-add-save"${state.packingBusy ? ' disabled' : ''}>${
+                state.packingBusy ? 'Toevoegen…' : 'Toevoegen'
+              }</button>
+              <button class="btn ghost" data-act="packing-add-cancel">Annuleren</button>
+            </div>
+          </div>`
+        : ''
+    }
+    <div class="packing-search">
+      <input class="field" id="packing-search" type="search" autocomplete="off" placeholder="Zoek in de paklijst" value="${esc(
+        state.packingQuery,
+      )}" aria-label="Zoek in de paklijst" />
+    </div>
+    <div class="filter-row packing-filters">
+      ${filters
+        .map(
+          ([value, label]) =>
+            `<button class="chip${state.packingFilter === value ? ' active' : ''}" data-act="packing-filter" data-filter="${value}">${label}</button>`,
+        )
+        .join('')}
+    </div>
+    ${state.packingEdit ? '<p class="hint" style="margin:0 0 8px">Kies voor wie een item is, wie het meeneemt of wat je nog moet kopen. Een andere keuze wist de vinkjes van dat item; × haalt het uit de lijst. Bij elk item zet je een notitie; bij een eigen item pas je ook de naam en de groep aan. Wat je weghaalt, staat in de prullenbak.</p>' : ''}
+    <section class="card">
+      ${[...groups]
+        .map(([label, items]) => {
+          const groupItems = filtering ? items.filter(matches) : items
+          if (!groupItems.length) return ''
+          const groupDone = items.filter((item) => item.checked).length
+          const groupBuy = items.filter((item) => item.buy && !item.checked).length
+          const collapsed = !filtering && state.packingCollapsed.has(label)
+          return `<div class="packing-group">
+            <button class="packing-head" data-act="packing-collapse" data-group="${esc(label)}" aria-expanded="${!collapsed}">
+              <b>${esc(label)}</b>
+              <span class="hint">${groupDone}/${items.length}${groupBuy ? ` · ${groupBuy} te kopen` : ''} ${collapsed ? '▸' : '▾'}</span>
+            </button>
+            ${collapsed ? '' : groupItems.map((item) => packingRow(item, state.packingEdit, users)).join('')}
+          </div>`
+        })
+        .join('')}
+      ${
+        visible.length
+          ? ''
+          : `<div class="empty">Geen items gevonden voor deze zoekopdracht. <button class="btn ghost" data-act="packing-clear">Alles tonen</button></div>`
+      }
+    </section>
+    <div class="packing-trash">
+      <button class="btn ghost" data-act="packing-trash">${
+        state.packingTrashOpen ? 'Prullenbak sluiten' : `Prullenbak (${trash.length})`
+      }</button>
+      ${
+        !state.packingTrashOpen
+          ? ''
+          : trash.length
+            ? `<div class="packing-trash-list">${trash
+                .map(
+                  (item) => `<div class="packing-trash-row">
+                    <span class="packing-text"><span class="packing-label">${esc(item.label)}</span>${
+                      item.note ? `<span class="packing-note">${esc(item.note)}</span>` : ''
+                    }</span>
+                    <span class="packing-tag">${esc(item.group_label)}</span>
+                    ${item.queued ? '<span class="packing-tag">wachtrij</span>' : ''}
+                    <button class="btn ghost" data-act="packing-trash-restore" data-id="${esc(item.id)}">Terugzetten</button>
+                  </div>`,
+                )
+                .join('')}</div>`
+            : '<p class="hint" style="margin:8px 0 0">De prullenbak is leeg.</p>'
+      }
+    </div>
+  `
+}
+
+function packingTags(item, users) {
+  const tags = []
+  if (item.pending) tags.push('wachtrij')
+  if (item.buy) tags.push('te kopen')
+  if (item.scope === 'both') tags.push('allebei')
+  if (item.scope === 'owner') {
+    const owner = users.find((user) => user.id === item.owner_id)
+    tags.push(owner ? owner.name : 'persoonlijk')
+  } else if (item.owner_id) {
+    const owner = users.find((user) => user.id === item.owner_id)
+    tags.push(owner ? `${owner.name} neemt mee` : 'toegewezen')
+  }
+  if (item.scope === 'shared' && item.checked && item.checked_by) tags.push(item.checked_by)
+  return tags.length
+    ? `<span class="packing-tags">${tags.map((tag) => `<span class="packing-tag">${esc(tag)}</span>`).join('')}</span>`
+    : ''
+}
+
+function packingRow(item, editable = false, users = []) {
+  const remove = editable
+    ? `<button class="packing-remove" data-act="packing-remove" data-id="${esc(item.id)}" aria-label="Verwijder ${esc(
+        item.label,
+      )}">×</button>`
+    : ''
+  if (item.scope === 'both') {
+    const checks = packingChecksFor(item, users)
+    return `<div class="packing-row">
+      <div class="packing-item packing-both ${item.checked ? 'done' : ''}">
+        <span class="packing-checks">
+          ${checks
+            .map(
+              (check) =>
+                `<button class="packing-check${check.checked ? ' on' : ''}" data-act="packing-toggle" data-id="${esc(
+                  item.id,
+                )}" data-for="${esc(check.user_id)}" aria-pressed="${check.checked ? 'true' : 'false'}" aria-label="${esc(
+                  check.name,
+                )}: ${esc(item.label)}">${check.checked ? '✓' : esc(initials(check.name))}</button>`,
+            )
+            .join('')}
+        </span>
+        <span class="packing-text"><span class="packing-label">${esc(item.label)}</span>${
+          item.note ? `<span class="packing-note">${esc(item.note)}</span>` : ''
+        }</span>
+        ${packingTags(item, users)}
+      </div>
+      ${remove}
+    </div>
+    ${editable ? packingEditTools(item, users) : ''}`
+  }
+  const ownerCheck =
+    item.scope === 'owner'
+      ? Boolean((item.checks || []).find((check) => String(check.user_id) === String(item.owner_id))?.checked)
+      : Boolean(item.checked)
+  const row = `<button class="packing-item ${item.checked ? 'done' : ''}" data-act="packing-toggle" data-id="${esc(
+    item.id,
+  )}" aria-pressed="${ownerCheck ? 'true' : 'false'}">
+    <span class="packing-box" aria-hidden="true">${ownerCheck ? '✓' : '○'}</span>
+    <span class="packing-text"><span class="packing-label">${esc(item.label)}</span>${
+      item.note ? `<span class="packing-note">${esc(item.note)}</span>` : ''
+    }</span>
+    ${packingTags(item, users)}
+  </button>`
+  if (!editable) return `<div class="packing-row">${row}</div>`
+  return `<div class="packing-row">${row}${remove}</div>${packingEditTools(item, users)}`
+}
+
+function packingEditTools(item, users) {
+  const scopeValue = item.scope === 'owner' ? `owner:${item.owner_id || ''}` : item.scope
+  return `<div class="packing-tools">
+    <label class="packing-tool"><span>Voor</span>
+      <select class="field" data-act="packing-scope" data-id="${esc(item.id)}">
+        <option value="shared"${scopeValue === 'shared' ? ' selected' : ''}>Samen</option>
+        <option value="both"${scopeValue === 'both' ? ' selected' : ''}>Allebei</option>
+        ${users
           .map(
-            (group) => `<div class="packing-group"><b>${esc(group.group)}</b>${group.items
-              .map((item) => packingRow(item))
-              .join('')}</div>`,
+            (user) =>
+              `<option value="owner:${esc(user.id)}"${scopeValue === `owner:${user.id}` ? ' selected' : ''}>Alleen ${esc(
+                user.name,
+              )}</option>`,
           )
           .join('')}
-      </details>
+      </select>
+    </label>
+    ${
+      item.scope === 'shared'
+        ? `<label class="packing-tool"><span>Neemt mee</span>
+            <select class="field" data-act="packing-owner" data-id="${esc(item.id)}">
+              <option value=""${!item.owner_id ? ' selected' : ''}>Nog niet verdeeld</option>
+              ${users
+                .map(
+                  (user) =>
+                    `<option value="${esc(user.id)}"${item.owner_id === user.id ? ' selected' : ''}>${esc(user.name)}</option>`,
+                )
+                .join('')}
+            </select>
+          </label>`
+        : ''
+    }
+    <button class="chip packing-buy${item.buy ? ' active' : ''}" data-act="packing-buy" data-id="${esc(
+      item.id,
+    )}" aria-pressed="${item.buy ? 'true' : 'false'}">${item.buy ? 'Te kopen ✓' : 'Te kopen'}</button>
+    <button class="chip packing-edit-open" data-act="packing-edit-item" data-id="${esc(
+      item.id,
+    )}">${item.custom ? 'Naam &amp; notitie' : 'Notitie'}</button>
+  </div>${packingItemEditForm(item)}`
+}
+
+// Een notitie bij elk item; bij een eigen item ook de naam en de groep. De
+// bronlijst van Festileaks houdt zijn eigen naam en groep.
+function packingItemEditForm(item) {
+  const edit = state.packingItemEdit
+  if (!edit || String(edit.id) !== String(item.id)) return ''
+  const labels = [...new Set(((state.data && state.data.packing) || []).map((row) => row.group_label))]
+  return `<div class="packing-item-edit">
+    ${
+      item.custom
+        ? `<label class="label" for="packing-edit-label">Naam</label>
+    <input class="field" id="packing-edit-label" maxlength="120" autocomplete="off" value="${esc(edit.label)}" />
+    <label class="label" for="packing-edit-group">Groep</label>
+    <select class="field" id="packing-edit-group">
+      ${labels
+        .map(
+          (label) =>
+            `<option value="${esc(label)}"${label === edit.group ? ' selected' : ''}>${esc(label)}</option>`,
+        )
+        .join('')}
+    </select>`
+        : ''
+    }
+    <label class="label" for="packing-edit-note">Notitie</label>
+    <input class="field" id="packing-edit-note" maxlength="280" autocomplete="off" placeholder="Bijv. ligt in de blauwe tas" value="${esc(
+      edit.note,
+    )}" />
+    <div class="packing-add-actions">
+      <button class="btn" data-act="packing-edit-save"${state.packingBusy ? ' disabled' : ''}>${
+        state.packingBusy ? 'Opslaan…' : 'Opslaan'
+      }</button>
+      <button class="btn ghost" data-act="packing-edit-cancel">Annuleren</button>
+    </div>
+  </div>`
+}
+
+async function savePackingMeta(item, patch) {
+  const payload = {
+    scope: patch.scope || item.scope || 'shared',
+    owner: patch.owner !== undefined ? patch.owner : item.owner_id || null,
+    buy: patch.buy !== undefined ? (patch.buy ? 1 : 0) : item.buy ? 1 : 0,
+  }
+  const op = packingMetaOp(item.id, payload)
+  // Een item dat zelf nog in de wachtrij staat, houdt zijn keuze daar: de
+  // toevoeging gaat toch al als eerste naar de server.
+  if (packingQueuedAdd(item.id)) {
+    state.queue = upsertOp(state.queue, op)
+    persistQueue()
+    render()
+    return
+  }
+  const res = await post('/api/packing/meta', { id: item.id, ...payload })
+  if (!res || res.error) {
+    if (shouldRetry(res)) {
+      enqueue(op)
+      toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+      return
+    }
+    return toast(res && res.error ? res.error : 'Niet opgeslagen')
+  }
+  await fetchState(true)
+}
+
+// Home houdt alleen de voortgang bij: de hele lijst staat in het tabblad.
+function packingSummary() {
+  const list = packingList()
+  if (!list.length) return ''
+  const stats = packingProgress(list, packingUsers())
+  const remaining = stats.total - stats.done
+  const percent = stats.total ? Math.round((stats.done / stats.total) * 100) : 0
+  return `
+    <section class="card packing-summary">
+      <div class="section-title"><b>Paklijst</b> · ${stats.done}/${stats.total}</div>
+      <div class="packing-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${stats.total}" aria-valuenow="${stats.done}" aria-label="${percent}% ingepakt"><span style="width:${percent}%"></span></div>
+      <p class="hint" style="margin:0 0 10px">${
+        remaining ? `${remaining} ${remaining === 1 ? 'ding' : 'dingen'} nog te gaan.` : 'Alles afgevinkt.'
+      }${stats.buy ? ` ${stats.buy} nog te kopen.` : ''} Wat je afvinkt, zien jullie beiden.</p>
+      <button class="btn" data-act="tab" data-tab="paklijst">Open de paklijst</button>
     </section>`
 }
 
-function packingRow(item) {
-  return `<button class="packing-item ${item.checked ? 'done' : ''}" data-act="packing-toggle" data-id="${esc(
-    item.id,
-  )}" aria-pressed="${item.checked ? 'true' : 'false'}">
-    <span class="packing-box" aria-hidden="true">${item.checked ? '✓' : '○'}</span>
-    <span class="packing-label">${esc(item.label)}</span>
-    ${item.checked && item.checked_by ? `<span class="hint packing-by">${esc(item.checked_by)}</span>` : ''}
-  </button>`
-}
-
+// De tent terugvinden: één gedeeld punt op de camping. Binnen 5 meter zegt de
+// app dat je er staat — en als de meting daar te grof voor is, zegt hij dat
+// erbij in plaats van te doen alsof het klopt.
 function tentCard() {
   const tent = state.data.tent
   const busy = state.tentBusy
@@ -1128,6 +1870,12 @@ function tipsCard() {
 /* ------------------------------ artiesten -------------------------------- */
 
 function artiestenView() {
+  // De wensenlijst staat hier achter één knop: op het dashboard nam hij te veel
+  // ruimte in en duwde hij het nieuws naar beneden.
+  const wishlistToggle = `<div class="filters status-tabs">
+    <button class="chip ${state.wishlistOpen ? 'active' : ''}" data-act="wishlist-toggle">Wensenlijst <span class="sub">${(state.data.wishes || []).length}</span></button>
+  </div>`
+  if (state.wishlistOpen) return `${wishlistToggle}${wishlistView()}`
   const q = state.query.trim().toLowerCase()
   // Dezelfde splitsing als op het dashboard: bevestigd tegenover gerucht. De
   // tabbladen zorgen dat je geruchten alleen ziet als je er zelf naartoe gaat.
@@ -1177,13 +1925,14 @@ function artiestenView() {
     (pickedStage ? ` · ${esc(pickedStage.name)}` : '')
 
   return `
+    ${wishlistToggle}
     <div class="filters status-tabs">
       <button class="chip ${state.artStatus === 'bevestigd' ? 'active' : ''}" data-act="art-status" data-status="bevestigd">Bevestigd <span class="sub">${confirmedTotal}</span></button>
       <button class="chip ${state.artStatus === 'gerucht' ? 'active' : ''}" data-act="art-status" data-status="gerucht">Geruchten <span class="sub">${rumorTotal}</span></button>
     </div>
     ${
       state.artStatus === 'gerucht'
-        ? '<p class="hint" style="margin-top:8px">Nog niet bevestigd: aanwijzingen en speculaties. De bron en datum staan bij Nieuws &amp; geruchten.</p>'
+        ? '<p class="hint" style="margin-top:8px">Nog niet bevestigd: aanwijzingen en speculaties. Bij elke naam staat de bron en de datum waarop die de naam noemde.</p>'
         : ''
     }
     <div class="filters">
@@ -1242,7 +1991,7 @@ function artiestenView() {
       <b>${list.length}</b> ${list.length === 1 ? 'artiest' : 'artiesten'} ${scope}
       ${q ? '<button class="chip" data-act="clear-search">Wissen</button>' : ''}
     </div>
-    ${list.length ? groups.map((g) => dayGroup(g.d, g.acts, false)).join('') : emptyArtView()}
+    ${list.length ? groups.map((g) => dayGroup(g.d, g.acts, false, state.artStatus === 'gerucht')).join('') : emptyArtView()}
     ${
       loose.length
         ? `<div class="section-title"><b>Nog geen dag</b> · ${loose.length}</div>${loose.map(candidateRow).join('')}`
@@ -1296,9 +2045,55 @@ function rumorActs() {
 // verdwijnt uit de lijst en de tellingen, maar blijft bestaan met zijn
 // beoordelingen en komt bij een herstart niet terug. Terugzetten staat eronder.
 function candidateRow(act) {
-  return `<div class="candidate-row">${actRow(act)}<button class="chip candidate-hide" data-act="candidate-hide" data-id="${esc(
-    act.id,
-  )}" aria-label="${esc(act.name)} verbergen">verbergen</button></div>`
+  // Alleen een gerucht kun je verbergen; een bevestigde act zonder dag is
+  // programmering en houdt geen verbergknop (de Worker weigert die ook).
+  const hide = isUnconfirmed(act)
+    ? `<button class="chip candidate-hide" data-act="candidate-hide" data-id="${esc(act.id)}" aria-label="${esc(
+        act.name,
+      )} verbergen">verbergen</button>${candidateSource(act)}`
+    : ''
+  return `<div class="candidate-row">${actRow(act, false)}${hide}</div>`
+}
+
+// Waar komt dit gerucht vandaan? De link wijst naar het artikel of de post zelf,
+// met de kop of de titel erboven, zodat je hem terug kunt lezen en zelf kunt
+// beoordelen of het echt een gerucht is. Daaronder de letterlijke passage waarin
+// de bron de naam aan Lowlands koppelt, met de naam van de bron en de datum.
+// Noemt de bron geen datum of passage, dan blijft dat weg; zonder bron staat er
+// niets.
+function candidateSource(act, withLabel = true) {
+  if (!act.source_url) return ''
+  const host = String(act.source_url).replace(/^https?:\/\//, '').split('/')[0]
+  const name = act.source_name || host.replace(/^www\./, '')
+  const date = act.source_date ? candidateDate(act.source_date) : ''
+  const title = String(act.source_title || '').trim()
+  const quote = String(act.source_quote || '').trim()
+  const meta = (title ? [name, date] : [date]).filter(Boolean).join(' · ')
+  return `<div class="candidate-source">
+    <p>${withLabel ? 'Bron: ' : ''}<a href="${esc(act.source_url)}" target="_blank" rel="noopener noreferrer">${esc(
+      title || name,
+    )} ↗</a>${meta ? ` · ${esc(meta)}` : ''}</p>
+    ${quote ? `<p class="candidate-quote">“${esc(quote)}”</p>` : ''}
+  </div>`
+}
+
+// Dezelfde bron ook in het detailpaneel van de artiest: de kop met link, de
+// bronnaam, de datum en de letterlijke passage. Zo hoef je niet in de
+// geruchtenlijst te staan om te kunnen nalezen waar een naam vandaan komt.
+function sheetSourceView(act) {
+  if (!act.source_url) return ''
+  return `<div class="sheet-source">
+    <span class="label">Bron</span>
+    ${candidateSource(act, false)}
+  </div>`
+}
+
+// Alleen het datumdeel: '2026-11-04' wordt 4 november 2026, dezelfde dag als in
+// de bron. Rekenen met een tijdzone zou er zomaar een dag naast kunnen zitten.
+function candidateDate(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''))
+  if (!match) return ''
+  return `${Number(match[3])} ${MONTH_LONG[Number(match[2]) - 1]} ${match[1]}`
 }
 
 function hiddenCandidatesHtml(list) {
@@ -1328,10 +2123,16 @@ function emptyArtView() {
   return '<div class="empty">Geen artiest gevonden. Zoek op een andere naam of kies een andere dag.</div>'
 }
 
-function dayGroup(d, acts, showDay) {
+// In de geruchtenlijst hoort bij elke naam waar hij vandaan komt. Een gerucht
+// met een dag (bijvoorbeeld uit een programma-import) staat tussen de dagen in
+// plaats van onder "Nog geen dag", dus daar komt dezelfde bronregel onder de rij.
+function dayGroup(d, acts, showDay, withCandidateSource = false) {
   if (!acts.length) return ''
+  const rows = withCandidateSource
+    ? acts.map((a) => `<div class="candidate-row">${actRow(a, showDay)}${candidateSource(a)}</div>`).join('')
+    : acts.map((a) => actRow(a, showDay)).join('')
   return `<div class="section-title"><b style="color:${dayColor(d.day)}">${esc(d.label)}</b> · ${esc(d.long)}</div>
-    ${acts.map((a) => actRow(a, showDay)).join('')}`
+    ${rows}`
 }
 
 /* ---------------------------- blokkenschema ------------------------------- */
@@ -1887,6 +2688,9 @@ function actRow(act, showDay = false, extraClass = '') {
     .filter(Boolean)
     .join('')
 
+  // Geen bronlink onder de rij: bij de bevestigde acts wijst die naar de
+  // programmafeed of naar de eigen lowlands.nl-pagina, en dan staat dezelfde
+  // regel bij elke rij. Het detailpaneel noemt de bron altijd.
   return `
     <button class="act ${extraClass} ${changed ? 'changed' : ''}" data-act="open" data-id="${esc(act.id)}">
       <div class="act-time">${act.start_min != null ? fmt(act.start_min) : '—'}<small>${act.end_min != null ? fmt(act.end_min) : ''}</small></div>
@@ -2042,6 +2846,7 @@ function newsCard(n) {
   return `<article class="news ${gerucht ? 'gerucht' : 'nieuws'} ${n.important ? 'important' : ''}">
     <div class="news-head">
       <span class="news-date">${esc(newsDate(n.published_at || n.created_at))}</span>
+      ${n.isNew ? '<span class="tag new">NIEUW</span>' : ''}
       <span class="tag ${gerucht ? 'rumor' : 'news'}">${gerucht ? 'GERUCHT' : 'NIEUWS'}</span>
       <span class="kind-note">${gerucht ? 'niet bevestigd' : 'officieel bericht'}</span>
       ${n.important ? '<span class="tag important">BELANGRIJK</span>' : ''}
@@ -2114,6 +2919,207 @@ function newsFormView() {
     )} meteen</label>
     <button class="btn" data-act="news-add" style="width:100%;margin-top:12px">Opslaan</button>
   </div>`
+}
+
+/* --------------------------------- wensen --------------------------------- */
+
+// De wenslijst per persoon, met wat de app er zelf over weet. Hij zoekt niet het
+// hele web af: hij vergelijkt de wens met de line-up, de kandidaten en het nieuws
+// dat toch al binnenkomt. Een bevestiging of gerucht verschijnt als balk bovenin.
+
+// De korte genrelijst uit de Worker (dezelfde families als het smaakprofiel).
+function tasteGenres() {
+  return (state.data && state.data.genres) || []
+}
+
+// Een zelf gekozen genre is een sleutel uit die lijst; de bron levert vrije
+// tekst. Beide tonen we met dezelfde naam.
+function genreLabel(value) {
+  const key = String(value || '').trim()
+  if (!key) return ''
+  const hit = tasteGenres().find((entry) => entry.key === key)
+  return hit ? hit.label : key
+}
+
+// Wat de app van het genre van deze act weet: de bron gaat voor, anders de
+// keuze die jullie zelf maakten.
+function actGenreText(act) {
+  if (!act) return ''
+  return act.genre || genreLabel(act.genre_chosen)
+}
+
+function wishItems() {
+  return wishGroups(state.data.wishes || [], state.data.users || [])
+    .map((group) => ({
+      ...group,
+      signal: wishSignal(group.name, state.data.acts || [], state.data.news || []),
+    }))
+    .sort(
+      (a, b) =>
+        WISH_STATUS_RANK[a.signal.status] - WISH_STATUS_RANK[b.signal.status] || a.name.localeCompare(b.name, 'nl'),
+    )
+}
+
+// Het sterkste signaal dat er sinds je vorige bezoek bij kwam: een bevestiging
+// gaat voor een gerucht. Dit is de balk bovenaan en de systeemmelding, zodat je
+// het niet van de korte nieuwsmelding hoeft te hebben.
+function wishBreaking() {
+  const fresh = wishItems().filter((item) => {
+    const { status, act, news } = item.signal
+    if (status !== 'bevestigd' && status !== 'gerucht') return false
+    return Boolean((news && news.isNew) || (act && isRecentlyChanged(act.id)))
+  })
+  return fresh.find((item) => item.signal.status === 'bevestigd') || fresh[0] || null
+}
+
+// De compacte wensregel: de artiestennaam, het genre erachter en voor je eigen
+// wens een kruisje of de genrelijst. De toelichting (bron, dag, status) staat
+// niet meer in de lijst; een bevestiging of gerucht komt als balk bovenin.
+function wishCompactRow(wish, mine) {
+  const signal = wishSignal(wish.name, state.data.acts || [], state.data.news || [])
+  const known = actGenreText(signal.act)
+  const picked = genreLabel(wish.genre)
+  const genre = known || picked
+  return `<li class="wish">
+    <span class="wish-name">${esc(wish.name)}</span>
+    ${genre ? `<span class="wish-genre-text">${esc(genre)}</span>` : mine ? '' : '<span class="wish-genre-text">genre onbekend</span>'}
+    ${
+      mine && !known
+        ? `<select class="field wish-genre-inline" data-act="wish-genre" data-id="${esc(wish.id)}" data-name="${esc(wish.name)}" aria-label="Genre voor ${esc(wish.name)}">
+            <option value="">${picked ? 'genre wijzigen…' : 'genre?'}</option>
+            ${tasteGenres()
+              .map(
+                (entry) =>
+                  `<option value="${esc(entry.key)}"${wish.genre === entry.key ? ' selected' : ''}>${esc(entry.label)}</option>`,
+              )
+              .join('')}
+          </select>`
+        : ''
+    }
+    ${mine ? `<button class="wish-remove" data-act="wish-remove" data-id="${esc(wish.id)}" aria-label="Wens weghalen">×</button>` : ''}
+  </li>`
+}
+
+// Bovenaan de naam van wie de wens deed, daaronder die persoon zijn of haar
+// wensen. Zo zie je meteen van wie wat is, zonder een extra kolom per regel.
+function wishPersonList(group) {
+  const me = state.data.me ? state.data.me.id : null
+  return `<div class="wish-person">
+    <p class="wish-person-name">${esc(group.user.name || 'Onbekend')}</p>
+    <ul class="list-plain wish-list compact">${group.wishes
+      .map((wish) => wishCompactRow(wish, wish.user_id === me))
+      .join('')}</ul>
+  </div>`
+}
+
+function wishlistView() {
+  const withWishes = wishesByUser(state.data.wishes || [], state.data.users || []).filter(
+    (group) => group.wishes.length,
+  )
+  const inNews = wishItems().filter(
+    (item) => item.signal.status === 'bevestigd' || item.signal.status === 'gerucht',
+  ).length
+  return `<div class="card wishes" id="wishes">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Wensen · wie willen jullie zien</span>
+      ${inNews ? `<span class="ticket-badge official">${inNews} in het nieuws</span>` : ''}
+    </div>
+    ${
+      withWishes.length
+        ? withWishes.map(wishPersonList).join('')
+        : '<p class="hint" style="margin:0">Nog geen wensen. Zet hieronder een artiest die je graag zou zien; de app houdt het nieuws en de geruchten erover in de gaten.</p>'
+    }
+    <div class="wish-add">
+      <input class="field" id="wish-name" maxlength="80" placeholder="Artiest of band" value="${esc(state.wishDraft)}" />
+      <button class="btn" data-act="wish-add">Wensen</button>
+      <select class="field" id="wish-genre" aria-label="Genre (als de app het niet kent)">
+        <option value="">Genre (als je het weet)</option>
+        ${tasteGenres()
+          .map(
+            (entry) =>
+              `<option value="${esc(entry.key)}"${state.wishGenre === entry.key ? ' selected' : ''}>${esc(entry.label)}</option>`,
+          )
+          .join('')}
+      </select>
+    </div>
+    <p class="hint" style="margin:8px 0 0">De app vergelijkt je wens met de line-up, de kandidaten en het nieuws; een gerucht of bevestiging verschijnt bovenaan als melding. Kent de app het genre van de artiest niet, kies het dan bij de wens — dan telt hij mee voor jullie smaak.</p>
+  </div>${tasteCard()}`
+}
+
+/* -------------------------------- smaak ----------------------------------- */
+
+// Jullie smaak, uit de wensen en beoordelingen, met namen die erbij passen. De
+// Worker rekent het uit (src/taste.js); hier staat alleen wat je ziet. Elk
+// voorstel komt uit de line-up of de kandidatenlijst, met zijn eigen bron — er
+// wordt geen artiest bij verzonnen.
+function tasteCard() {
+  const taste = (state.data && state.data.taste) || null
+  const families = (taste && taste.families) || []
+  const suggestions = (state.data && state.data.suggestions) || []
+  if (!families.length) {
+    // Nog niets om op af te gaan; wel laten zien dat het er is, zodat je weet
+    // waar het verschijnt zodra je wensen of beoordelingen er genoeg voor zijn.
+    return `<div class="card taste" id="smaak">
+      <div class="ticket-top">
+        <span class="label" style="margin-top:0">Smaak · hier lijken jullie op</span>
+      </div>
+      <p class="hint" style="margin:0">Zodra je een paar artiesten beoordeelt of wensen neerzet waarvan de app het genre kent, staat hier jullie smaak — met namen uit de line-up en de kandidaten die erbij passen.</p>
+    </div>`
+  }
+  const top = families.slice(0, 3)
+  const examples = [...new Set(top.flatMap((family) => family.examples || []))].slice(0, 4)
+  // Wat ieder van jullie het zwaarst weegt; alleen als jullie verschillen.
+  const perPerson = (state.data.users || [])
+    .map((user) => {
+      const best = families
+        .filter((family) => (family.people || {})[user.id] > 0)
+        .sort((a, b) => (b.people[user.id] || 0) - (a.people[user.id] || 0))[0]
+      return best ? `${user.name}: ${best.label}` : ''
+    })
+    .filter(Boolean)
+  return `<div class="card taste" id="smaak">
+    <div class="ticket-top">
+      <span class="label" style="margin-top:0">Smaak · hier lijken jullie op</span>
+    </div>
+    <p class="taste-line">${top.map((family) => `${esc(family.label)} <span class="hint">${family.weight}</span>`).join(' · ')}</p>
+    ${examples.length ? `<p class="hint" style="margin:0">Vooral door ${esc(examples.join(', '))}.</p>` : ''}
+    ${perPerson.length > 1 ? `<p class="hint" style="margin:4px 0 0">${esc(perPerson.join(' · '))}</p>` : ''}
+    <p class="label" style="margin:14px 0 6px">Voorstellen · om te beluisteren</p>
+    ${
+      suggestions.length
+        ? `<ul class="list-plain taste-list">${suggestions.map(tasteRow).join('')}</ul>`
+        : '<p class="hint" style="margin:0">Geen namen in de app die in deze smaak vallen. Zet een wens neer of kijk op de artiestenlijst.</p>'
+    }
+  </div>`
+}
+
+function tasteRow(item) {
+  const current = state.data.edition && item.edition === state.data.edition.active
+  const label = current
+    ? item.status === 'confirmed'
+      ? '<span class="tag confirmed">BEVESTIGD</span>'
+      : `<span class="tag ${item.status === 'speculation' ? 'speculation' : 'rumor'}">${item.status === 'speculation' ? 'SPECULATIE' : 'GERUCHT'}</span>`
+    : `<span class="tag stage">${esc(item.edition || 'eerder')}</span>`
+  const info = artistInfo(item.id)
+  const listen = info && info.topTrack && info.topTrack.link ? esc(info.topTrack.link) : ''
+  return `<li class="taste-item">
+    ${label}
+    <span class="wish-name">${esc(item.name)}</span>
+    <span class="hint taste-why">${esc(genreLabel(item.genre) || 'genre onbekend')}${
+      item.like ? ` · zoals ${esc(item.like)}` : ''
+    }${item.family ? ` · ${esc(item.family)}` : ''}</span>
+    ${
+      current
+        ? `<button class="chip" style="padding:4px 10px;font-size:12px" data-act="open" data-id="${esc(item.id)}">Bekijk</button>`
+        : ''
+    }
+    ${listen ? `<a class="wish-search" href="${listen}" target="_blank" rel="noopener noreferrer">Luister ↗</a>` : ''}
+    ${
+      item.source_url
+        ? `<a class="wish-search" href="${esc(item.source_url)}" target="_blank" rel="noopener noreferrer">bron ↗</a>`
+        : ''
+    }
+  </li>`
 }
 
 /* ---------------------------- ons programma ------------------------------ */
@@ -2763,8 +3769,32 @@ function sheetView(actId) {
         </div>
         <button class="close" data-act="close-sheet">✕</button>
       </div>
-      ${act.genre || act.country ? `<p class="hint">${esc([act.genre, act.country].filter(Boolean).join(' · '))}</p>` : ''}
+      ${actGenreText(act) || act.country ? `<p class="hint">${esc([actGenreText(act), act.country].filter(Boolean).join(' · '))}</p>` : ''}
       ${act.cancelled ? `<p class="hint" style="color:#fca5a5">Deze act is afgelast of uit het schema gehaald.</p>` : ''}
+
+      ${
+        act.genre
+          ? ''
+          : `<span class="label">Muzieksoort</span>
+      <div class="choice-row">
+        ${tasteGenres()
+          .map(
+            (entry) =>
+              `<button class="chip ${act.genre_chosen === entry.key ? 'active' : ''}" data-act="act-genre" data-id="${esc(
+                act.id,
+              )}" data-genre="${esc(entry.key)}">${esc(entry.label)}</button>`,
+          )
+          .join('')}
+        ${act.genre_chosen ? `<button class="chip" data-act="act-genre" data-id="${esc(act.id)}" data-genre="">Wissen</button>` : ''}
+      </div>
+      <p class="hint">${
+        act.genre_chosen
+          ? 'Jullie kozen dit genre; het telt mee voor het smaakprofiel.'
+          : 'De app kent het genre van deze artiest niet. Kies er een, dan telt je beoordeling mee voor jullie smaak.'
+      }</p>`
+      }
+
+      ${sheetSourceView(act)}
 
       ${artistLinksView(act)}
 
@@ -2777,7 +3807,7 @@ function sheetView(actId) {
       </div>
       <p class="hint">Geldt voor jullie beiden.${
         normalizeKind(act.kind) === 'onbekend' ? ' Het soort is nog niet bepaald — kies hierboven wat het is.' : ''
-      }${act.genre ? ` Muzieksoort: ${esc(act.genre)}.` : ''}</p>
+      }${actGenreText(act) ? ` Muzieksoort: ${esc(actGenreText(act))}.` : ''}</p>
 
       <span class="label">Jouw beoordeling</span>
       <div class="rate-row">
@@ -3503,6 +4533,12 @@ function userById(id) {
   return user ? user.name : 'Guusje'
 }
 
+// Nieuws dat er sinds je vorige bezoek bij kwam. De server rekent het uit tegen
+// het moment waarop je de app voor het laatst verliet; hier alleen tellen.
+function newNewsCount() {
+  return (state.data.news || []).filter((n) => n.isNew).length
+}
+
 function unreadNewsAlerts() {
   const me = state.data.me.id
   return (state.data.newsAlerts || []).filter(
@@ -3632,12 +4668,31 @@ function downloadText(name, text, type) {
 }
 
 let toastTimer
+function hideToast(delay) {
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    const el = document.getElementById('toast')
+    el.classList.remove('show', 'undo')
+  }, delay)
+}
+
 function toast(message) {
   const el = document.getElementById('toast')
+  el.classList.remove('undo')
   el.textContent = message
   el.classList.add('show')
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2200)
+  hideToast(2200)
+}
+
+// Een verwijderd item blijft even terug te halen: de melding krijgt een knop
+// in plaats van na twee seconden weg te zijn.
+function toastUndo(message, id) {
+  const el = document.getElementById('toast')
+  el.innerHTML = `<span>${esc(message)}</span><button class="toast-action" data-act="packing-undo" data-id="${esc(
+    id,
+  )}">Ongedaan maken</button>`
+  el.classList.add('show', 'undo')
+  hideToast(10000)
 }
 
 function bindFocus() {
@@ -3652,6 +4707,9 @@ function bindFocus() {
 
 document.addEventListener('click', async (event) => {
   const stop = event.target.closest('[data-stop]')
+  // Een bronlink (onder een rij of in het detailpaneel) opent het artikel en
+  // laat de rij met rust: de tik mag het paneel niet openen of sluiten.
+  if (event.target.closest('a[href]')) return
   const target = event.target.closest('[data-act]')
   if (!target) return
 
@@ -3661,19 +4719,368 @@ document.addEventListener('click', async (event) => {
   if (['rate', 'join', 'preview', 'apply', 'seen', 'rename', 'pick-name'].includes(act)) event.preventDefault()
 
   // Een vakje in de paklijst: eerst proberen, en zonder bereik in de wachtrij.
+  // Een item dat zelf nog in de wachtrij staat, hoeft niet naar de server: het
+  // vinkje gaat achter de toevoeging aan.
   if (act === 'packing-toggle') {
     const id = target.dataset.id
-    const current = ((state.data && state.data.packing) || []).find((item) => item.id === id)
     if (!id) return
-    const checked = !(current && current.checked)
-    const res = await post('/api/packing/check', { id, checked })
-    if (res.error === 'Geen verbinding' || /^Server error/.test(res.error || '')) {
-      enqueue({ type: 'packing', key: `packing:${id}`, url: '/api/packing/check', payload: { id, checked } })
-      toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+    const forUser = target.dataset.for || null
+    const current = packingList().find((item) => item.id === id)
+    if (!current) return
+    const before = forUser
+      ? packingCheckFor(current, forUser)
+      : current && current.scope === 'owner'
+        ? packingCheckFor(current, current.owner_id)
+        : Boolean(current && current.checked)
+    const checked = !before
+    if (packingQueuedAdd(id)) {
+      state.queue = upsertOp(state.queue, packingCheckOp(id, checked, forUser))
+      persistQueue()
+      render()
       return
     }
-    if (res.error) return toast(res.error)
+    const res = await post('/api/packing/check', forUser ? { id, checked, for: forUser } : { id, checked })
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        enqueue(packingCheckOp(id, checked, forUser))
+        toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+        return
+      }
+      return toast(res && res.error ? res.error : 'Niet opgeslagen')
+    }
     await fetchState(true)
+    return
+  }
+
+  // Voor wie, wie het meeneemt en wat je nog moet kopen. Deze keuzes gelden
+  // voor de gedeelde lijst en gaan zonder bereik mee in de wachtrij.
+  if (act === 'packing-buy') {
+    const item = packingList().find((entry) => entry.id === target.dataset.id)
+    if (!item) return
+    await savePackingMeta(item, {
+      scope: item.scope,
+      owner: item.owner_id,
+      buy: item.buy ? 0 : 1,
+    })
+    return
+  }
+
+  if (act === 'packing-collapse') {
+    const group = target.dataset.group
+    if (!group) return
+    if (state.packingCollapsed.has(group)) state.packingCollapsed.delete(group)
+    else state.packingCollapsed.add(group)
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'packing-filter') {
+    state.packingFilter = target.dataset.filter || 'alles'
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'packing-clear') {
+    state.packingQuery = ''
+    state.packingFilter = 'alles'
+    render({ keepScroll: true })
+    return
+  }
+
+  // De prullenbak: wat je weghaalde, met de groep erbij. Terugzetten is dezelfde
+  // weg terug als Ongedaan maken na het verwijderen.
+  if (act === 'packing-trash') {
+    state.packingTrashOpen = !state.packingTrashOpen
+    render({ keepScroll: true })
+    return
+  }
+
+  if (act === 'packing-trash-restore') {
+    const id = target.dataset.id
+    const item = packingTrash(state.data && state.data.packingTrash, state.queue).find((row) => row.id === id)
+    target.disabled = true
+    // Nog niet verzonden: de verwijdering intrekken is genoeg. De server heeft
+    // het item nooit weggehaald, dus dit werkt ook zonder bereik.
+    const queued = state.queue.find(
+      (op) => op.type === 'packing-remove' && String(op.payload.id) === String(id),
+    )
+    if (queued) {
+      state.queue = dropOp(state.queue, queued.key)
+      if (state.packingUndo && String(state.packingUndo.id) === String(id)) state.packingUndo = null
+      persistQueue()
+      render({ keepScroll: true })
+      return toast(item ? `‘${item.label}’ teruggezet` : 'Teruggezet')
+    }
+    const res = await post('/api/packing/restore', { id })
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        // Zonder bereik gaat het terugzetten mee in de wachtrij, maar het item
+        // staat nu al weer in de lijst met zijn groep, notitie en oude vinkje.
+        state.queue = upsertOp(state.queue, packingRestoreOp(id, item))
+        persistQueue()
+        if (state.packingUndo && String(state.packingUndo.id) === String(id)) state.packingUndo = null
+        render({ keepScroll: true })
+        return toast(item ? `‘${item.label}’ teruggezet — gaat mee zodra je bereik hebt` : 'Teruggezet')
+      }
+      target.disabled = false
+      return toast(res && res.error ? res.error : 'Terugzetten mislukt')
+    }
+    await fetchState(true)
+    return toast(item ? `‘${item.label}’ teruggezet` : 'Teruggezet')
+  }
+
+  // Een notitie bij een item, en bij een eigen item ook de naam en de groep.
+  // Wat je invult staat meteen in de lijst; zonder bereik gaat het mee in de
+  // wachtrij.
+  if (act === 'packing-edit-item') {
+    const item = packingList().find((entry) => entry.id === target.dataset.id)
+    if (!item) return
+    state.packingItemEdit = {
+      id: item.id,
+      label: item.label,
+      group: item.group_label,
+      note: item.note || '',
+      custom: Boolean(item.custom),
+    }
+    render()
+    document.getElementById(item.custom ? 'packing-edit-label' : 'packing-edit-note')?.focus()
+    return
+  }
+
+  if (act === 'packing-edit-cancel') {
+    state.packingItemEdit = null
+    render()
+    return
+  }
+
+  if (act === 'packing-edit-save') {
+    const edit = state.packingItemEdit
+    if (!edit) return
+    // Naam en groep horen bij de bronlijst; alleen een eigen item mag ze
+    // aanpassen. De notitie kan bij elk item.
+    const custom = Boolean(edit.custom)
+    const label = custom ? String(edit.label || '').trim() : ''
+    const group = custom ? edit.group : ''
+    const note = packingNote(edit.note)
+    if (custom) {
+      if (!label) return toast('Vul een item in')
+      if (!group) return toast('Kies een groep')
+      const bestaand = packingDuplicate(packingList(), label, { exceptId: edit.id })
+      if (bestaand) return toast(`‘${bestaand.label}’ staat er al bij in ${bestaand.group_label}`)
+      // Een naam die in de prullenbak staat zou na het terugzetten alsnog een
+      // dubbel paar geven. Zeg dat meteen, ook offline.
+      const inTrash = packingDuplicate(
+        packingTrash(state.data && state.data.packingTrash, state.queue),
+        label,
+        { exceptId: edit.id },
+      )
+      if (inTrash) return toast(`‘${inTrash.label}’ staat in de prullenbak — zet het daar eerst terug`)
+    }
+    const velden = custom ? { label, group, note } : { note }
+    const op = packingEditOp(edit.id, velden)
+    // Een item dat zelf nog in de wachtrij staat, houdt zijn nieuwe naam daar:
+    // de toevoeging gaat toch al als eerste naar de server.
+    if (packingQueuedAdd(edit.id)) {
+      state.queue = upsertOp(state.queue, op)
+      persistQueue()
+      state.packingItemEdit = null
+      render()
+      return toast('Opgeslagen — gaat mee zodra je bereik hebt')
+    }
+    state.packingBusy = true
+    render()
+    const res = await post('/api/packing/edit', { id: edit.id, ...velden })
+    state.packingBusy = false
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        state.queue = upsertOp(state.queue, op)
+        persistQueue()
+        state.packingItemEdit = null
+        render()
+        return toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+      }
+      render()
+      return toast(res && res.error ? res.error : 'Opslaan mislukt')
+    }
+    state.packingItemEdit = null
+    await fetchState(true)
+    return toast('Opgeslagen')
+  }
+
+  // Eigen spullen toevoegen: het formulier staat in de tab, de lijst komt van
+  // de server zodat de ander het meteen ziet.
+  if (act === 'packing-add-open') {
+    const list = (state.data && state.data.packing) || []
+    const groups = [...new Set(list.map((item) => item.group_label))]
+    const last = state.packingDraft.group
+    state.packingAdd = true
+    state.packingEdit = false
+    state.packingDraft = {
+      label: '',
+      group: groups.includes(last) ? last : groups.at(-1) || '',
+      for: state.packingDraft.for || 'shared',
+    }
+    render()
+    document.getElementById('packing-new')?.focus()
+    return
+  }
+
+  if (act === 'packing-add-cancel') {
+    state.packingAdd = false
+    state.packingDraft = { label: '', group: state.packingDraft.group, for: state.packingDraft.for || 'shared' }
+    render()
+    return
+  }
+
+  if (act === 'packing-add-save') {
+    const label = state.packingDraft.label.trim()
+    const list = (state.data && state.data.packing) || []
+    const groups = [...new Set(list.map((item) => item.group_label))]
+    const group = state.packingDraft.group || groups.at(-1)
+    if (!label) return toast('Vul een item in')
+    if (!group) return toast('Kies een groep')
+    const forValue = state.packingDraft.for || 'shared'
+    let scope = 'shared'
+    let owner = null
+    if (forValue === 'both') scope = 'both'
+    else if (forValue.startsWith('owner:')) {
+      scope = 'owner'
+      owner = forValue.slice(6)
+    }
+    if (scope === 'owner' && !owner) return toast('Kies een persoon')
+    // Staat het item er al (ook in de wachtrij), dan voegen we geen tweede
+    // regel toe maar wijzen we het bestaande item aan.
+    const existing = packingDuplicate(packingList(), label)
+    if (existing) {
+      packingRevealItem(existing)
+      state.packingDraft = { label: '', group: existing.group_label || group, for: forValue }
+      render()
+      return toast(
+        existing.pending
+          ? `‘${existing.label}’ staat al in je wachtrij`
+          : `‘${existing.label}’ staat er al bij in ${existing.group_label}`,
+      )
+    }
+    // De id maken we hier, niet op de server: dan is een item dat je offline
+    // toevoegde na het verzenden hetzelfde item, zonder dubbeling.
+    const id = `custom-${
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    }`
+    state.packingBusy = true
+    render()
+    const res = await post('/api/packing/add', { id, label, group, scope, owner })
+    state.packingBusy = false
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        state.packingAdd = false
+        state.packingDraft = { label: '', group, for: forValue }
+        enqueue(packingAddOp({ id, label, group, scope, owner }))
+        toast('Offline bewaard — komt in de gedeelde lijst zodra je bereik hebt')
+        return
+      }
+      render()
+      return toast(res && res.error ? res.error : 'Toevoegen mislukt')
+    }
+    if (res.duplicate || res.restored) {
+      // De server kent het item al: een verborgen item is teruggezet, een
+      // zichtbaar item blijft staan. Laat zien waar het staat.
+      state.packingDraft = { label: '', group: res.group || group, for: forValue }
+      packingRevealItem({ group_label: res.group || group })
+      await fetchState(true)
+      render({ keepScroll: true })
+      return toast(
+        res.restored
+          ? `‘${res.label || label}’ stond nog in de lijst en is teruggezet`
+          : `‘${res.label || label}’ staat er al bij${res.group ? ` in ${res.group}` : ''}`,
+      )
+    }
+    state.packingAdd = false
+    state.packingDraft = { label: '', group, for: forValue }
+    await fetchState(true)
+    toast('Toegevoegd aan de paklijst')
+    return
+  }
+
+  if (act === 'packing-edit') {
+    state.packingEdit = !state.packingEdit
+    state.packingAdd = false
+    render()
+    return
+  }
+
+  if (act === 'packing-remove') {
+    const id = target.dataset.id
+    const item = packingList().find((entry) => entry.id === id)
+    const label = item ? item.label : 'Item'
+    // Nog niet verzonden: de toevoeging blijft in de wachtrij staan en een
+    // verwijderregel haalt het item uit de lijst. In de prullenbak staat het
+    // meteen, en terugzetten is alleen die regel intrekken — ook zonder bereik.
+    if (packingQueuedAdd(id)) {
+      state.queue = upsertOp(state.queue, packingRemoveOp(id, packingTrashInfo(item)))
+      persistQueue()
+      state.packingUndo = { id, label, queued: true }
+      render()
+      toastUndo(`${label} verwijderd — staat in de prullenbak`, id)
+      return
+    }
+    const res = await post('/api/packing/remove', { id })
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        // Zonder bereik gaat de verwijdering mee in de wachtrij, maar het item
+        // staat nu al in de prullenbak met zijn naam en groep.
+        enqueue(packingRemoveOp(id, packingTrashInfo(item)))
+        state.packingUndo = { id, label, queued: true }
+        toastUndo(`${label} verwijderd — staat in de prullenbak en gaat mee zodra je bereik hebt`, id)
+        return
+      }
+      return toast(res && res.error ? res.error : 'Verwijderen mislukt')
+    }
+    await fetchState(true)
+    state.packingUndo = { id, label }
+    toastUndo(`${label} verwijderd`, id)
+    return
+  }
+
+  if (act === 'packing-undo') {
+    const undo = state.packingUndo
+    const id = target.dataset.id || (undo && undo.id)
+    if (!undo || !id) return toast('Niets om terug te zetten')
+    target.disabled = true
+    // Wat nog in de wachtrij stond, draai je daar terug; de server heeft het
+    // item nooit gezien. Alleen een echt verzonden verwijdering gaat via de API.
+    if (undo.queued) {
+      const stillQueued = state.queue.some(
+        (op) => op.type === 'packing-remove' && String(op.payload.id) === String(id),
+      )
+      if (stillQueued) {
+        state.queue = dropOp(state.queue, `packing-remove:${id}`)
+        persistQueue()
+        state.packingUndo = null
+        render()
+        toast(`${undo.label} teruggezet`)
+        return
+      }
+      // De wachtrij is net verzonden voordat je op Ongedaan maken tikte: dan
+      // staat het item op de server verborgen en moet het daar terug.
+    }
+    const res = await post('/api/packing/restore', { id })
+    if (!res || res.error) {
+      if (!shouldRetry(res)) return toast(res && res.error ? res.error : 'Terugzetten mislukt')
+      // Ook dit terugzetten kan wachten: het item komt meteen weer in de lijst
+      // en de regel gaat mee zodra er bereik is.
+      const trashed = ((state.data && state.data.packingTrash) || []).find(
+        (row) => String(row.id) === String(id),
+      )
+      enqueue(packingRestoreOp(id, trashed || { label: undo.label }))
+      state.packingUndo = null
+      render({ keepScroll: true })
+      return toast(`${undo.label} teruggezet — gaat mee zodra je bereik hebt`)
+    }
+    state.packingUndo = null
+    await fetchState(true)
+    toast(`${undo.label} teruggezet`)
     return
   }
 
@@ -3723,6 +5130,13 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'wishlist-toggle') {
+    state.wishlistOpen = !state.wishlistOpen
+    render()
+    window.scrollTo({ top: 0 })
+    return
+  }
+
   if (act === 'art-status') {
     state.artStatus = target.dataset.status === 'gerucht' ? 'gerucht' : 'bevestigd'
     state.artFilter = 'alles'
@@ -3757,6 +5171,21 @@ document.addEventListener('click', async (event) => {
       toast(res && res.error ? res.error : 'Niet opgeslagen')
       await fetchState(true)
     }
+    return
+  }
+
+  // Een genre kiezen voor een artiest waarvan de app het niet kent. Daarna
+  // opnieuw ophalen, want de Worker rekent het smaakprofiel en de voorstellen
+  // opnieuw uit.
+  if (act === 'act-genre') {
+    const actId = target.dataset.id
+    const genre = target.dataset.genre || ''
+    const row = findAct(actId)
+    if (row) row.genre_chosen = genre || null
+    render()
+    const res = await post('/api/act-genre', { actId, genre })
+    if (!res || res.error) toast(res && res.error ? res.error : 'Niet opgeslagen')
+    await fetchState(true)
     return
   }
 
@@ -4316,6 +5745,13 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (act === 'trains-refresh') {
+    trains.nextTry = 0
+    await loadTrains(true)
+    if (trains.error) toast(`Treintijden niet opgehaald (${trains.error})`)
+    return
+  }
+
   if (act === 'ticket-ics') {
     const official = officialSale()
     // De bron gaat mee de afspraak in, zodat je later nog weet waar de datum
@@ -4352,6 +5788,64 @@ document.addEventListener('click', async (event) => {
       messages.push(`Geen nieuw Lowlands-nieuws bij de bron${res.checked ? ` (${res.checked} berichten bekeken)` : ''}`)
     }
     toast(messages.join(' — '))
+    return
+  }
+
+  if (act === 'wish-add') {
+    const name = String(state.wishDraft || '').trim()
+    if (!name) return toast('Vul een artiest in')
+    const genreEl = document.getElementById('wish-genre')
+    const genre = (genreEl && genreEl.value) || state.wishGenre || ''
+    // De id komt van hier, zodat een wens die offline blijft staan dezelfde id
+    // houdt als hij later verzonden wordt.
+    const wish = { id: `wish-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, name, genre }
+    state.wishDraft = ''
+    state.wishGenre = ''
+    const res = await post('/api/wish', wish)
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        enqueue(wishAddOp(wish))
+        toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+        return
+      }
+      state.wishDraft = name
+      state.wishGenre = genre
+      render()
+      return toast(res && res.error ? res.error : 'Niet opgeslagen')
+    }
+    if (res.duplicate) toast('Die stond al op je wenslijst')
+    await fetchState(true)
+    return
+  }
+
+  if (act === 'wish-remove') {
+    const id = target.dataset.id
+    if (!id) return
+    const res = await post('/api/wish/remove', { id })
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        enqueue(wishRemoveOp(id))
+        toast('Offline weggehaald — gaat mee zodra je weer bereik hebt')
+        return
+      }
+      return toast(res && res.error ? res.error : 'Niet weggehaald')
+    }
+    await fetchState(true)
+    return
+  }
+
+  // De balk bovenaan brengt je naar de wenslijst op de artiestentab, ook als je
+  // op een andere tab stond.
+  if (act === 'wishes') {
+    state.wishlistOpen = true
+    if (state.tab !== 'artiesten') {
+      state.prev = state.tab
+      state.tab = 'artiesten'
+      pushUi()
+    }
+    state.sheetActId = null
+    render()
+    window.scrollTo({ top: 0 })
     return
   }
 
@@ -4520,6 +6014,30 @@ document.addEventListener('click', async (event) => {
 
 // Een gekozen GPX-bestand meteen uitlezen: tijd en afstand, geen spoor.
 document.addEventListener('change', async (event) => {
+  // Een genre kiezen bij een bestaande wens (of bijstellen). Dezelfde route als
+  // toevoegen, met de id van de wens: de server werkt die bij.
+  if (event.target.dataset && event.target.dataset.act === 'wish-genre') {
+    const { id, name } = event.target.dataset
+    const genre = event.target.value || ''
+    if (!id) return
+    const res = await post('/api/wish', { id, name: name || '', genre })
+    if (!res || res.error) {
+      if (shouldRetry(res)) {
+        enqueue(wishAddOp({ id, name: name || '', genre }))
+        toast('Offline bewaard — gaat mee zodra je weer bereik hebt')
+        return
+      }
+      toast(res && res.error ? res.error : 'Niet opgeslagen')
+      await fetchState(true)
+      return
+    }
+    await fetchState(true)
+    return
+  }
+  if (event.target.id === 'wish-genre') {
+    state.wishGenre = event.target.value || ''
+    return
+  }
   if (event.target.id !== 'walk-gpx') return
   const file = event.target.files && event.target.files[0]
   if (!file) return
@@ -4542,6 +6060,9 @@ document.addEventListener('change', async (event) => {
 })
 
 const NEWS_DRAFT_FIELDS = { 'news-title': 'title', 'news-summary': 'summary', 'news-date': 'date', 'news-source': 'source' }
+// De velden van het formulier waarmee je een eigen paklijstitem aanpast; het
+// `input`-event dekt ook de keuzelijst, dus één regel voor alle drie.
+const PACKING_EDIT_FIELDS = { 'packing-edit-label': 'label', 'packing-edit-group': 'group', 'packing-edit-note': 'note' }
 
 document.addEventListener('input', (event) => {
   if (event.target.id === 'route-meters') {
@@ -4557,6 +6078,24 @@ document.addEventListener('input', (event) => {
   const field = NEWS_DRAFT_FIELDS[event.target.id]
   if (field) {
     state.newsDraft[field] = event.target.value
+    return
+  }
+  if (event.target.id === 'wish-name') {
+    state.wishDraft = event.target.value
+    return
+  }
+  if (event.target.id === 'packing-new') {
+    state.packingDraft.label = event.target.value
+    return
+  }
+  if (event.target.id === 'packing-search') {
+    state.packingQuery = event.target.value
+    render({ keepScroll: true })
+    return
+  }
+  const editField = PACKING_EDIT_FIELDS[event.target.id]
+  if (editField && state.packingItemEdit) {
+    state.packingItemEdit[editField] = event.target.value
     return
   }
   // De naam van een plek blijft in de state staan, zodat hij niet verdwijnt
@@ -4582,8 +6121,37 @@ document.addEventListener('input', (event) => {
   }
 })
 
-document.addEventListener('change', (event) => {
+document.addEventListener('change', async (event) => {
   if (event.target.id === 'news-alert') state.newsDraft.alert = Boolean(event.target.checked)
+  if (event.target.id === 'packing-group') {
+    state.packingDraft.group = event.target.value
+    return
+  }
+  if (event.target.id === 'packing-for') {
+    state.packingDraft.for = event.target.value
+    return
+  }
+  if (event.target.dataset.act === 'packing-scope') {
+    const item = packingList().find((entry) => entry.id === event.target.dataset.id)
+    if (!item) return
+    const value = event.target.value
+    let scope = 'shared'
+    let owner = null
+    if (value === 'both') scope = 'both'
+    else if (value.startsWith('owner:')) {
+      scope = 'owner'
+      owner = value.slice(6)
+    }
+    if (scope === 'owner' && !owner) return
+    await savePackingMeta(item, { scope, owner })
+    return
+  }
+  if (event.target.dataset.act === 'packing-owner') {
+    const item = packingList().find((entry) => entry.id === event.target.dataset.id)
+    if (!item) return
+    await savePackingMeta(item, { scope: item.scope, owner: event.target.value || null })
+    return
+  }
   if (event.target.id === 'kind-filter') {
     state.kindFilter = event.target.value
     render()
@@ -4695,6 +6263,28 @@ function applyQueueToState() {
     if (op.type === 'spot-remove') {
       state.data.spots = (state.data.spots || []).filter((s) => String(s.id) !== String(op.payload.id))
     }
+    // Een wens die zonder bereik is gezet staat er meteen, met een
+    // wachtrij-label; een offline weggehaalde wens is meteen weg.
+    if (op.type === 'wish') {
+      const wishes = state.data.wishes || (state.data.wishes = [])
+      const row = wishes.find((wish) => String(wish.id) === String(op.payload.id))
+      if (row) {
+        row.name = op.payload.name
+        row.genre = op.payload.genre || null
+      } else {
+        wishes.push({
+          id: op.payload.id,
+          user_id: me.id,
+          name: op.payload.name,
+          genre: op.payload.genre || null,
+          created_at: op.at,
+          pending: true,
+        })
+      }
+    }
+    if (op.type === 'wish-remove') {
+      state.data.wishes = (state.data.wishes || []).filter((wish) => String(wish.id) !== String(op.payload.id))
+    }
     if (op.type === 'route') {
       const id = [op.payload.from, op.payload.to].sort().join('|')
       const minutes = Math.max(1, Math.round(Number(op.payload.minutes) || 0))
@@ -4718,6 +6308,70 @@ function applyQueueToState() {
   }
 }
 
+// Een paklijst-regel die de server heeft aangenomen ook lokaal bijwerken. Lukt
+// de verversing daarna niet (bereik net weg), dan blijft het item toch staan of
+// weg, in plaats van te wisselen zodra de wachtrij leeg is.
+function rememberPackingSend(op) {
+  const rows = state.data && state.data.packing
+  if (!rows) return
+  if (op.type === 'packing-add') {
+    if (rows.some((row) => String(row.id) === String(op.payload.id))) return
+    rows.push({
+      id: op.payload.id,
+      edition: '2027',
+      group_label: op.payload.group,
+      label: op.payload.label,
+      sort: Number.MAX_SAFE_INTEGER,
+      checked: 0,
+      checked_by: null,
+      checked_at: null,
+      custom: 1,
+      scope: op.payload.scope || 'shared',
+      owner_id: op.payload.owner || null,
+      buy: 0,
+      checks: [],
+    })
+    return
+  }
+  if (op.type === 'packing-remove') {
+    state.data.packing = rows.filter((row) => String(row.id) !== String(op.payload.id))
+    return
+  }
+  if (op.type === 'packing-restore') {
+    state.data.packingTrash = (state.data.packingTrash || []).filter(
+      (row) => String(row.id) !== String(op.payload.id),
+    )
+    if (rows.some((row) => String(row.id) === String(op.payload.id))) return
+    const info = op.item || {}
+    rows.push({
+      id: op.payload.id,
+      edition: '2027',
+      group_label: info.group_label || '',
+      label: info.label || 'Item',
+      note: info.note || null,
+      sort: info.sort === undefined || info.sort === null ? Number.MAX_SAFE_INTEGER : Number(info.sort),
+      checked: info.checked ? 1 : 0,
+      checked_by: info.checked_by || null,
+      checked_at: info.checked_at || null,
+      custom: info.custom ? 1 : 0,
+      scope: info.scope || 'shared',
+      owner_id: info.owner_id || null,
+      buy: info.buy ? 1 : 0,
+      checks: [],
+    })
+    return
+  }
+  const row = rows.find((entry) => String(entry.id) === String(op.payload.id))
+  if (!row) return
+  if (op.type === 'packing-meta') {
+    applyPackingMeta(row, op.payload, state.data.users || [])
+    return
+  }
+  if (op.type === 'packing') {
+    applyPackingCheck(row, op.payload, state.data.me, state.data.users || [])
+  }
+}
+
 // Wegschrijven zodra het kan, oudste eerst. Stopt bij de eerste storing: dan
 // blijft de rest in de wachtrij staan voor de volgende poging.
 async function flushQueue() {
@@ -4730,6 +6384,7 @@ async function flushQueue() {
     for (const op of [...state.queue]) {
       const res = await post(op.url, op.payload)
       if (res && res.error && shouldRetry(res)) break
+      if (res && !res.error) rememberPackingSend(op)
       state.queue = dropOp(state.queue, op.key)
       persistQueue()
       sent += 1

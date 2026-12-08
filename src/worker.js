@@ -5,14 +5,19 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth'
 import { STAGES, dayLabels, diffProgram, parseProgram } from './program.js'
 import { SEED_2026, SEED_2026_VERSION } from './seed-2026.js'
 import { SEED_ROUTES, SEED_ROUTES_VERSION } from './seed-routes.js'
-import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION, FORUM_THREAD } from './seed-candidates.js'
+import { SEED_CANDIDATES, SEED_CANDIDATES_VERSION } from './seed-candidates.js'
 // De paklijst staat bij de app, zodat dezelfde lijst en functies aan beide kanten gelden.
-import { PACKING_VERSION, packingFlat } from '../public/packing.js'
+import { PACKING, PACKING_VERSION, packingFlat } from '../public/packing.js'
+import { packingLabelKey, packingNote } from '../public/packing-view.js'
 import { BASE_POSITIONS, distanceBetween, positionsWith, seedMeters, solvePosition } from './map-geometry.js'
 import { SEED_NEWS, SEED_NEWS_VERSION } from './seed-news.js'
+import { confirmedNamesFromNews } from './lineup-news.js'
+import { normalizeArtistName } from '../public/wishes.js'
+import { TASTE_GENRES, tasteGenre, tasteProfile, tasteSuggestions } from './taste.js'
 import { measureSource, medianMeters } from './route-stats.js'
 // Dezelfde lijst als de app gebruikt voor de tabbladen Bevestigd/Geruchten.
 import { UNCONFIRMED_STATUS_SQL, isUnconfirmedStatus } from '../public/act-status.js'
+import { TRAINS_SOURCE, trainPlanUrl, trainTrips } from '../public/trains.js'
 import {
   SOURCES,
   aboutPastEdition,
@@ -107,12 +112,16 @@ function ensureSchema(env) {
       `CREATE TABLE IF NOT EXISTS festival (id TEXT PRIMARY KEY, name TEXT, start_date TEXT, end_date TEXT)`,
       `CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, name TEXT, sort INTEGER, kind TEXT)`,
       `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, joined_at TEXT, last_seen_change INTEGER DEFAULT 0)`,
-      `CREATE TABLE IF NOT EXISTS acts (id TEXT PRIMARY KEY, name TEXT, genre TEXT, country TEXT, day INTEGER, start_min INTEGER, end_min INTEGER, stage_id TEXT, status TEXT, source_url TEXT, cancelled INTEGER DEFAULT 0, updated_at TEXT)`,
+      `CREATE TABLE IF NOT EXISTS acts (id TEXT PRIMARY KEY, name TEXT, genre TEXT, country TEXT, day INTEGER, start_min INTEGER, end_min INTEGER, stage_id TEXT, status TEXT, source_url TEXT, source_name TEXT, source_date TEXT, source_title TEXT, source_quote TEXT, cancelled INTEGER DEFAULT 0, updated_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS ratings (user_id TEXT, act_id TEXT, score INTEGER, note TEXT, updated_at TEXT, PRIMARY KEY (user_id, act_id))`,
       `CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, act_id TEXT, act_name TEXT, kind TEXT, detail TEXT, created_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
       `CREATE TABLE IF NOT EXISTS news (id TEXT PRIMARY KEY, title TEXT, summary TEXT, kind TEXT, published_at TEXT, source_url TEXT, source_label TEXT, edition TEXT, links TEXT, important INTEGER DEFAULT 0, flagged_by TEXT, flagged_at TEXT, added_by TEXT, created_at TEXT)`,
       `CREATE TABLE IF NOT EXISTS news_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, news_id TEXT, user_id TEXT, created_at TEXT)`,
+      // De wenslijst: per persoon de artiesten die je graag op het festival zou
+      // zien. Geen dag, tijd of podium: het is een wens, geen boeking.
+      `CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, genre TEXT, created_at TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_wishes_user ON wishes (user_id)`,
       `CREATE INDEX IF NOT EXISTS idx_acts_day ON acts (day, start_min)`,
       `CREATE INDEX IF NOT EXISTS idx_news_date ON news (published_at)`,
       `CREATE TABLE IF NOT EXISTS choices (act_id TEXT PRIMARY KEY, status TEXT, updated_by TEXT, updated_at TEXT)`,
@@ -130,8 +139,11 @@ function ensureSchema(env) {
       // Gelopen wandelingen uit een gps-bestand: tijd en afstand, niet het spoor.
       `CREATE TABLE IF NOT EXISTS walks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, from_stage TEXT, to_stage TEXT, meters INTEGER, seconds INTEGER, started_at TEXT, created_at TEXT, fingerprint TEXT)`,
       `CREATE INDEX IF NOT EXISTS idx_walks_user ON walks (user_id, started_at)`,
-      // Paklijst: één rij per item, met wie het afvinkte.
-      `CREATE TABLE IF NOT EXISTS packing (id TEXT PRIMARY KEY, edition TEXT, group_label TEXT, label TEXT, sort INTEGER, checked INTEGER DEFAULT 0, checked_by TEXT, checked_at TEXT)`,
+      // Paklijst: één rij per item. `scope` zegt voor wie het is: samen (één
+      // vinkje), allebei (een vinkje per persoon) of één persoon. `owner_id` is
+      // dan die persoon, of bij een gedeeld item wie het meeneemt.
+      `CREATE TABLE IF NOT EXISTS packing (id TEXT PRIMARY KEY, edition TEXT, group_label TEXT, label TEXT, sort INTEGER, checked INTEGER DEFAULT 0, checked_by TEXT, checked_at TEXT, custom INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0, scope TEXT DEFAULT 'shared', owner_id TEXT, buy INTEGER DEFAULT 0, note TEXT)`,
+      `CREATE TABLE IF NOT EXISTS packing_checks (item_id TEXT, user_id TEXT, checked INTEGER DEFAULT 0, checked_at TEXT, PRIMARY KEY (item_id, user_id))`,
       `CREATE INDEX IF NOT EXISTS idx_tips_act ON tips (act_id)`,
     ]
     for (const sql of ddl) await env.DB.prepare(sql).run()
@@ -142,8 +154,18 @@ function ensureSchema(env) {
       'ALTER TABLE acts ADD COLUMN kind TEXT',
       // Verborgen kandidaten: uit de lijsten, maar niet weg (en niet "afgelast").
       'ALTER TABLE acts ADD COLUMN hidden INTEGER DEFAULT 0',
+      // Bij een gerucht: welke bron de naam noemde en wanneer die dat deed.
+      'ALTER TABLE acts ADD COLUMN source_name TEXT',
+      'ALTER TABLE acts ADD COLUMN source_date TEXT',
+      // De kop van het artikel of de titel van het topic, en de letterlijke
+      // passage waarin de bron de naam aan Lowlands koppelt.
+      'ALTER TABLE acts ADD COLUMN source_title TEXT',
+      'ALTER TABLE acts ADD COLUMN source_quote TEXT',
       'ALTER TABLE changes ADD COLUMN edition TEXT',
       'ALTER TABLE users ADD COLUMN last_seen_alert INTEGER DEFAULT 0',
+      // Tot welk bericht je het nieuws zag: alles wat daarna binnenkwam krijgt
+      // een NIEUW-merkteken en telt op het Dashboard.
+      'ALTER TABLE users ADD COLUMN last_seen_news TEXT',
       'ALTER TABLE routes ADD COLUMN meters INTEGER',
       'ALTER TABLE routes ADD COLUMN source TEXT',
       'ALTER TABLE routes ADD COLUMN measures INTEGER DEFAULT 0',
@@ -152,6 +174,20 @@ function ensureSchema(env) {
       'ALTER TABLE users ADD COLUMN here TEXT',
       // De hrefs uit een officiële update-kaart: daar kan de directe verkooplink in staan.
       'ALTER TABLE news ADD COLUMN links TEXT',
+      // Eigen paklijstitems en verwijderde items: de bronlijst blijft heel.
+      'ALTER TABLE packing ADD COLUMN custom INTEGER DEFAULT 0',
+      'ALTER TABLE packing ADD COLUMN hidden INTEGER DEFAULT 0',
+      // Voor wie een item is, wie het meeneemt en of het nog gekocht moet worden.
+      "ALTER TABLE packing ADD COLUMN scope TEXT DEFAULT 'shared'",
+      'ALTER TABLE packing ADD COLUMN owner_id TEXT',
+      'ALTER TABLE packing ADD COLUMN buy INTEGER DEFAULT 0',
+      // Een eigen notitie bij een item ("ligt in de blauwe tas").
+      'ALTER TABLE packing ADD COLUMN note TEXT',
+      // Een zelf gekozen genre bij een wens, en bij een artiest waarvan de bron
+      // het genre niet noemt. De bron blijft apart, zodat een latere import de
+      // keuze niet overschrijft.
+      'ALTER TABLE wishes ADD COLUMN genre TEXT',
+      'ALTER TABLE acts ADD COLUMN genre_chosen TEXT',
     ]) {
       try {
         await env.DB.prepare(sql).run()
@@ -252,32 +288,34 @@ function ensureSchema(env) {
     if (candidateVersion !== SEED_CANDIDATES_VERSION) {
       for (const act of SEED_CANDIDATES) {
         await env.DB.prepare(
-          `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, cancelled, updated_at, edition)
-           VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, '2027')`,
+          `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status, source_url, source_name, source_date, source_title, source_quote, cancelled, updated_at, edition)
+           VALUES (?, ?, ?, 'muziek', ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, 0, ?, '2027')`,
         )
-          .bind(act.id, act.name, act.genre, act.country, act.status, act.source, now())
+          .bind(
+            act.id,
+            act.name,
+            act.genre,
+            act.country,
+            act.status,
+            act.source,
+            act.sourceName,
+            act.sourceDate,
+            act.sourceTitle,
+            act.sourceQuote,
+            now(),
+          )
           .run()
-        // Stond er nog het hele topic als bron, dan komt nu de post waar de naam
-        // staat. Een zelf aangepaste bron blijft staan.
-        await env.DB.prepare('UPDATE acts SET source_url = ? WHERE id = ? AND source_url = ?')
-          .bind(act.source, act.id, FORUM_THREAD)
+        // De bron hoort bij de kandidaat: een post die de naam niet noemt of een
+        // artikel dat Lowlands niet noemt wordt hiermee vervangen. Alleen als er
+        // nog geen titel staat, zodat een latere aanvulling blijft staan.
+        await env.DB.prepare(
+          `UPDATE acts SET source_url = ?, source_name = ?, source_date = ?, source_title = ?, source_quote = ?
+           WHERE id = ? AND COALESCE(source_title, '') = ''`,
+        )
+          .bind(act.source, act.sourceName, act.sourceDate, act.sourceTitle, act.sourceQuote, act.id)
           .run()
       }
       await setSetting(env, 'seed_candidates_version', SEED_CANDIDATES_VERSION)
-    }
-
-    // Paklijst: ook één keer per versie. INSERT OR IGNORE, zodat een nieuwe versie
-    // de vakjes die jullie al afvinkten met rust laat.
-    const packingVersion = await setting(env, 'seed_packing_version')
-    if (packingVersion !== PACKING_VERSION) {
-      const statements = packingFlat().map((item) =>
-        env.DB.prepare(
-          `INSERT OR IGNORE INTO packing (id, edition, group_label, label, sort, checked)
-           VALUES (?, '2027', ?, ?, ?, 0)`,
-        ).bind(item.id, item.group, item.label, item.sort),
-      )
-      for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
-      await setSetting(env, 'seed_packing_version', PACKING_VERSION)
     }
 
     // Oefenstand: de volledige programmering van Lowlands 2026 (bron in seed-2026.js).
@@ -358,6 +396,113 @@ async function syncNewsSeed(env) {
   await setSetting(env, 'seed_news_version', SEED_NEWS_VERSION)
 }
 
+// Bevestigde namen uit de officiële updates van lowlands.nl horen in de
+// artiestenlijst, ook zonder dag, tijd of podium. De namen komen uit de tekst
+// zelf (zie src/lineup-news.js); er wordt niets bij verzonnen. Dit draait bij
+// elke stand en is idempotent: alleen een nieuwe of nog niet bevestigde naam
+// veroorzaakt een schrijfactie. De 2027-lijst is altijd het doel, ook als de
+// app nu nog in de oefenstand van 2026 staat.
+async function syncConfirmedActsFromNews(env) {
+  const rows = await env.DB.prepare(
+    'SELECT title, summary, published_at, source_url, source_label FROM news ORDER BY published_at DESC LIMIT 80',
+  ).all()
+  const names = confirmedNamesFromNews(rows.results || [], { editionYear: TICKET_EDITION_YEAR })
+  if (!names.length) return 0
+
+  const edition = String(TICKET_EDITION_YEAR)
+  const existing = await env.DB.prepare(
+    'SELECT id, name, status, hidden, cancelled FROM acts WHERE edition = ?',
+  )
+    .bind(edition)
+    .all()
+  const byName = new Map()
+  const usedIds = new Set()
+  for (const act of existing.results || []) {
+    byName.set(normalizeArtistName(act.name), act)
+    usedIds.add(String(act.id))
+  }
+
+  const stamp = now()
+  let changed = 0
+  for (const entry of names) {
+    const key = normalizeArtistName(entry.name)
+    if (!key) continue
+    const act = byName.get(key)
+
+    if (act) {
+      // Een gerucht, een verborgen kandidaat of een afgelaste act wordt door de
+      // bevestiging van de organisatie een gewone bevestiging. Dag, tijd en
+      // podium blijven staan als ze er al waren.
+      if (!isUnconfirmedStatus(act.status) && !Number(act.hidden) && !Number(act.cancelled)) continue
+      await env.DB.prepare(
+        `UPDATE acts SET status = 'confirmed', hidden = 0, cancelled = 0,
+           source_url = ?, source_name = 'lowlands.nl', source_date = ?, source_title = ?, source_quote = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+        .bind(entry.link, entry.publishedAt, entry.title, entry.quote, stamp, act.id)
+        .run()
+      changed += 1
+      continue
+    }
+
+    const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'artiest'
+    let id = `ll27-${slug}`
+    let suffix = 2
+    while (usedIds.has(id)) id = `ll27-${slug}-${suffix++}`
+    usedIds.add(id)
+
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO acts (id, name, genre, kind, country, day, start_min, end_min, stage_id, status,
+         source_url, source_name, source_date, source_title, source_quote, cancelled, hidden, updated_at, edition)
+       VALUES (?, ?, NULL, 'muziek', NULL, NULL, NULL, NULL, NULL, 'confirmed',
+         ?, 'lowlands.nl', ?, ?, ?, 0, 0, ?, ?)`,
+    )
+      .bind(id, entry.name, entry.link, entry.publishedAt, entry.title, entry.quote, stamp, edition)
+      .run()
+    changed += 1
+  }
+  return changed
+}
+
+// De paklijst hoort bij een versie, maar net als bij nieuws niet in
+// ensureSchema: dat draait maar één keer per isolate, waardoor een nieuwe
+// PACKING_VERSION op een warme server pas laat zichtbaar werd. Alleen bij een
+// nieuwe versie wordt er geschreven; de rest is één settings-lezing.
+async function syncPackingSeed(env) {
+  const version = await setting(env, 'seed_packing_version')
+  if (version === PACKING_VERSION) return
+
+  const items = packingFlat()
+  const statements = items.map((item) =>
+    env.DB.prepare(
+      `INSERT INTO packing (id, edition, group_label, label, sort, checked)
+       VALUES (?, '2027', ?, ?, ?, 0)
+       ON CONFLICT (id) DO UPDATE SET
+         group_label = excluded.group_label, label = excluded.label, sort = excluded.sort`,
+    ).bind(item.id, item.group, item.label, item.sort),
+  )
+  for (let i = 0; i < statements.length; i += 50) await env.DB.batch(statements.slice(i, i + 50))
+
+  // Wat uit de lijst verdwijnt, verdwijnt ook uit de tabel. Afgevinkte items en
+  // zelf toegevoegde items blijven staan: dat is jullie data, geen lijst. Eerst
+  // de ids ophalen en dan in kleine brokken verwijderen, want D1 neemt per query
+  // maximaal 100 parameters aan.
+  const keep = new Set(items.map((item) => item.id))
+  const rows = await env.DB.prepare(
+    `SELECT id FROM packing WHERE edition = '2027' AND checked = 0 AND COALESCE(custom, 0) = 0`,
+  ).all()
+  const stale = (rows.results || []).map((row) => row.id).filter((id) => !keep.has(id))
+  for (let i = 0; i < stale.length; i += 50) {
+    const chunk = stale.slice(i, i + 50)
+    await env.DB.prepare(
+      `DELETE FROM packing WHERE edition = '2027' AND id IN (${chunk.map(() => '?').join(', ')})`,
+    )
+      .bind(...chunk)
+      .run()
+  }
+  await setSetting(env, 'seed_packing_version', PACKING_VERSION)
+}
+
 /* ---------------------------------- api ----------------------------------- */
 
 async function handleApi(request, env, url, signedIn) {
@@ -394,8 +539,18 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/tip' && request.method === 'POST') return await sendTip(env, user, await body(request))
     if (path === '/api/tip/read' && request.method === 'POST') return await readTips(env, user, await body(request))
     if (path === '/api/act-kind' && request.method === 'POST') return await setActKind(env, user, await body(request))
+    if (path === '/api/act-genre' && request.method === 'POST') return await setActGenre(env, user, await body(request))
     if (path === '/api/candidate/hide' && request.method === 'POST') return await hideCandidate(env, user, await body(request))
     if (path === '/api/packing/check' && request.method === 'POST') return await setPacking(env, user, await body(request))
+    if (path === '/api/packing/meta' && request.method === 'POST')
+      return await setPackingMeta(env, user, await body(request))
+    if (path === '/api/packing/add' && request.method === 'POST') return await addPackingItem(env, user, await body(request))
+    if (path === '/api/packing/edit' && request.method === 'POST')
+      return await editPackingItem(env, user, await body(request))
+    if (path === '/api/packing/remove' && request.method === 'POST')
+      return await removePackingItem(env, user, await body(request))
+    if (path === '/api/packing/restore' && request.method === 'POST')
+      return await restorePackingItem(env, user, await body(request))
     if (path === '/api/program/preview' && request.method === 'POST') return await previewProgram(env, await body(request))
     if (path === '/api/program/apply' && request.method === 'POST') return await applyProgram(env, await body(request))
     if (path === '/api/changes/seen' && request.method === 'POST') return await markSeen(env, user, await body(request))
@@ -403,7 +558,11 @@ async function handleApi(request, env, url, signedIn) {
     if (path === '/api/news' && request.method === 'POST') return await addNews(env, user, await body(request))
     if (path === '/api/news/important' && request.method === 'POST') return await flagNews(env, user, await body(request))
     if (path === '/api/news/seen' && request.method === 'POST') return await markNewsSeen(env, user, await body(request))
-    if (path === '/api/news/refresh' && request.method === 'POST') return await refreshNews(env)
+    if (path === '/api/wish' && request.method === 'POST') return await addWish(env, user, await body(request))
+    if (path === '/api/wish/remove' && request.method === 'POST') return await removeWish(env, user, await body(request))
+    if (path === '/api/news/refresh' && request.method === 'POST')
+      return await refreshNews(env, await body(request))
+    if (path === '/api/trains' && request.method === 'GET') return await trainTimes(env, url)
     if (path === '/api/export' && request.method === 'GET') return await exportAll(env)
     return json({ error: 'Not found' }, 404)
   } catch (err) {
@@ -413,12 +572,45 @@ async function handleApi(request, env, url, signedIn) {
   }
 }
 
+// De trein van de vrijdagochtend, via Transitous (open ov-data, geen sleutel).
+// De Worker zet een eigen user-agent: de bron weigert generieke agents, en de
+// browser mag deze header niet zetten. Zonder leesbaar antwoord komt er geen
+// tijd terug — liever leeg dan verzonnen.
+async function trainTimes(env, url) {
+  const date = String(url.searchParams.get('date') || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'Ongeldige datum' }, 400)
+  const planUrl = trainPlanUrl(date)
+  if (!planUrl) return json({ error: 'Ongeldige datum' }, 400)
+  let res
+  try {
+    res = await fetch(planUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'lowlands-planner/1.0 (Lowlands Planner)' },
+    })
+  } catch {
+    return json({ error: 'Bron niet bereikbaar' }, 502)
+  }
+  if (!res.ok) return json({ error: `Bron gaf HTTP ${res.status}` }, 502)
+  let payload
+  try {
+    payload = await res.json()
+  } catch {
+    return json({ error: 'Bron gaf geen leesbaar antwoord' }, 502)
+  }
+  return json({ date, trips: trainTrips(payload, { max: 6 }), source: TRAINS_SOURCE, at: new Date().toISOString() })
+}
+
 async function getState(env, user) {
   await syncNewsSeed(env)
-  const me = await env.DB.prepare('SELECT id, name, here, last_seen_change, last_seen_alert FROM users WHERE id = ?')
+  await syncPackingSeed(env)
+  const me = await env.DB.prepare(
+    'SELECT id, name, here, last_seen_change, last_seen_alert, last_seen_news FROM users WHERE id = ?',
+  )
     .bind(user.sub)
     .first()
   const active = await activeEdition(env)
+  // Eerst de bevestigde namen uit officiële updates verwerken, zodat de lijst
+  // hieronder meteen compleet is. De functie schrijft alleen als er iets nieuws is.
+  await syncConfirmedActsFromNews(env)
   const festival = EDITIONS[active]
   const stages = await env.DB.prepare('SELECT * FROM stages ORDER BY sort').all()
   const acts = await env.DB.prepare(
@@ -427,7 +619,16 @@ async function getState(env, user) {
     .bind(active)
     .all()
   const packing = await env.DB.prepare(
-    `SELECT id, group_label, label, sort, checked, checked_by FROM packing WHERE edition = '2027' ORDER BY sort`,
+    `SELECT id, group_label, label, note, sort, checked, checked_by, checked_at, custom, scope, owner_id, buy FROM packing
+      WHERE edition = '2027' AND COALESCE(hidden, 0) = 0 ORDER BY sort`,
+  ).all()
+  // Wat je weghaalde blijft bestaan: het staat niet meer in de lijst, maar wel
+  // in de prullenbak, zodat je het terug kunt zetten. Ook de notitie blijft.
+  // Ook de groep, het oude vinkje en de keuzes gaan mee: een terugzetten kan
+  // offline gebeuren en dan moet het item meteen kloppen in de lijst.
+  const packingTrash = await env.DB.prepare(
+    `SELECT id, group_label, label, note, sort, checked, checked_by, checked_at, custom, scope, owner_id, buy FROM packing
+      WHERE edition = '2027' AND COALESCE(hidden, 0) = 1 ORDER BY sort`,
   ).all()
   // Wat je hebt verborgen blijft bestaan: het telt nergens mee, maar je kunt het
   // terugzetten. Daarom komt het als aparte lijst mee in de stand.
@@ -437,6 +638,9 @@ async function getState(env, user) {
     .bind(active)
     .all()
   const users = await env.DB.prepare('SELECT id, name FROM users ORDER BY joined_at').all()
+  const packingChecks = await env.DB.prepare(
+    'SELECT item_id, user_id, checked, checked_at FROM packing_checks',
+  ).all()
   const ratings = await env.DB.prepare('SELECT user_id, act_id, score, note, updated_at FROM ratings').all()
   const lastSeen = me ? Number(me.last_seen_change || 0) : 0
   const changes = await env.DB.prepare('SELECT * FROM changes WHERE edition = ? ORDER BY id DESC LIMIT 60')
@@ -454,9 +658,18 @@ async function getState(env, user) {
   // logboek van de laatste verversing. Zo klopt de regel meteen als er een bron
   // bij komt of weggaat, en vult het logboek alleen de redenen in.
   const newsSourcesState = sourceLine(newsSources(env), await setting(env, 'news_sources_state'))
+  // Het moment (ISO) waarop je het nieuws voor het laatst zag; leeg = nog nooit.
+  const lastSeenNews = me && me.last_seen_news ? String(me.last_seen_news) : ''
   const visibleNews = (news.results || [])
     .filter((row) => !aboutPastEdition({ title: row.title, summary: row.summary, publishedAt: row.published_at }))
-    .map((row) => ({ ...row, important: Number(row.important) ? 1 : 0 }))
+    .map((row) => ({
+      ...row,
+      important: Number(row.important) ? 1 : 0,
+      // Nieuw sinds je vorige bezoek: vergeleken met het moment waarop je de app
+      // voor het laatst verliet. Zonder dat moment is niets nieuw, anders zou de
+      // hele lijst bij de eerste keer meetellen.
+      isNew: Boolean(lastSeenNews) && String(row.created_at || '') > lastSeenNews,
+    }))
 
   // De kaart springt van GESCHAT naar BEVESTIGD op het moment dat hier een
   // datum uit het officiële bericht komt. Die bel zet de planner hier, vóór de
@@ -469,6 +682,21 @@ async function getState(env, user) {
   // zelfgemaakte URL, dus leeg als geen van beide er is.
   const ticketUrl = ticketSaleUrl(visibleNews)
   const alerts = await env.DB.prepare('SELECT * FROM news_alerts ORDER BY id DESC LIMIT 60').all()
+  const wishes = await env.DB.prepare('SELECT * FROM wishes ORDER BY created_at, name').all()
+  // Alle edities, alleen om jullie smaak te bepalen: de actieve lijst hierboven is
+  // wat de app toont, maar een beoordeling van vorig jaar zegt ook iets over wat
+  // je mooi vindt. En suggestions mogen ook uit de vorige editie komen.
+  const allActs = await env.DB.prepare(
+    'SELECT id, name, genre, edition, status, day, cancelled, hidden, source_url, source_name, source_date, genre_chosen FROM acts',
+  ).all()
+  const taste = tasteProfile({ wishes: wishes.results || [], ratings: ratings.results || [], acts: allActs.results || [] })
+  const suggestions = tasteSuggestions({
+    profile: taste,
+    acts: allActs.results || [],
+    ratings: ratings.results || [],
+    wishes: wishes.results || [],
+    edition: active,
+  })
   const lastSeenAlert = me ? Number(me.last_seen_alert || 0) : 0
   const choices = await env.DB.prepare('SELECT * FROM choices').all()
   const notes = await env.DB.prepare('SELECT * FROM notes').all()
@@ -534,8 +762,22 @@ async function getState(env, user) {
         stages: STAGE_PIXELS,
       },
       acts: acts.results || [],
-      // De paklijst met wat er al afgevinkt is.
-      packing: packing.results || [],
+      // De paklijst met wat er al afgevinkt is, per persoon waar dat nodig is.
+      packing: packingState(packing.results || [], users.results || [], packingChecks.results || []),
+      packingTrash: (packingTrash.results || []).map((row) => ({
+        id: row.id,
+        label: row.label,
+        group_label: row.group_label,
+        note: row.note || null,
+        sort: row.sort,
+        checked: Number(row.checked) ? 1 : 0,
+        checked_by: row.checked_by || null,
+        checked_at: row.checked_at || null,
+        custom: Number(row.custom) ? 1 : 0,
+        scope: row.scope || 'shared',
+        owner_id: row.owner_id || null,
+        buy: Number(row.buy) ? 1 : 0,
+      })),
       // Kandidaten die je hebt verborgen, zodat je ze terug kunt zetten.
       hiddenCandidates: hiddenCandidates.results || [],
       ratings: ratings.results || [],
@@ -552,6 +794,16 @@ async function getState(env, user) {
       // ook niet als het al in de lijst stond: de recensies van OOR en 3voor12
       // over Lowlands 2026 noemen vaak geen jaartal in de titel.
       news: visibleNews,
+      // De wenslijst van jullie beiden; de app groepeert dezelfde artiest en
+      // vergelijkt hem met de line-up en het nieuws.
+      wishes: wishes.results || [],
+      // Jullie smaak en namen die erbij passen. De Worker rekent het uit
+      // (src/taste.js), zodat de app alle edities en genres kan gebruiken.
+      taste: { families: taste.families, total: taste.total },
+      // De korte genrelijst die de app aanbiedt als de bron geen genre noemt;
+      // de sleutel is meteen de familie in het smaakprofiel.
+      genres: TASTE_GENRES,
+      suggestions,
       newsSources: newsSourcesState,
       // De officiële verkoopdatum uit het nieuws van lowlands.nl zelf, zodat de
       // kaart vanzelf van "geschat" naar "bevestigd" gaat. null = nog niets.
@@ -1300,6 +1552,27 @@ async function setActKind(env, user, data) {
   return json({ ok: true, kind })
 }
 
+// Het genre van een artiest die de app (nog) niet kent. Jullie kiezen het samen,
+// net als het soort optreden; de bron blijft apart, zodat een latere import de
+// keuze niet overschrijft. Leeg wissen mag.
+async function setActGenre(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const actId = String(data.actId || '')
+  const asked = String(data.genre || '').trim()
+  const genre = tasteGenre(asked)
+  if (asked && !genre) return json({ error: 'Onbekend genre' }, 400)
+
+  const act = await env.DB.prepare('SELECT id FROM acts WHERE id = ?').bind(actId).first()
+  if (!act) return json({ error: 'Onbekende act' }, 404)
+
+  await env.DB.prepare('UPDATE acts SET genre_chosen = ?, updated_at = ? WHERE id = ?')
+    .bind(genre || null, now(), actId)
+    .run()
+  return json({ ok: true, genre: genre || null })
+}
+
 // Een tip is een kort bericht van jou aan je maatje over één act. Er is één
 // ontvanger: de app is voor jullie tweeën.
 async function sendTip(env, user, data) {
@@ -1415,9 +1688,30 @@ function newsSources(env) {
   return SOURCES
 }
 
-async function refreshNews(env) {
+// De app kijkt zelf of er nieuws is zodra hij opent. Dat mag niet elke keer de
+// acht bronnen langs: binnen tien minuten na de vorige verversing antwoordt de
+// server "net gedaan" zonder iemand te bellen. Een handmatige Ververs slaat
+// deze rem over.
+const NEWS_AUTO_MINUTES = 10
+
+async function newsCheckedRecently(env) {
+  try {
+    const last = JSON.parse((await setting(env, 'news_sources_state')) || '{}')
+    // Een ontbrekende of onleesbare datum geeft NaN en telt dus als "lang
+    // geleden": dan gewoon echt kijken.
+    return Date.now() - Date.parse(last.at || '') < NEWS_AUTO_MINUTES * 60000
+  } catch {
+    return false
+  }
+}
+
+async function refreshNews(env, data = {}) {
+  if (data.auto && (await newsCheckedRecently(env))) {
+    return json({ ok: true, skipped: true, added: 0 })
+  }
   await syncNewsSeed(env)
-  const today = now().slice(0, 10)
+  const fetchedAt = now()
+  const today = fetchedAt.slice(0, 10)
   const perSource = []
   let items = []
   let checked = 0
@@ -1439,7 +1733,7 @@ async function refreshNews(env) {
         const res = await fetch(source.urls[0], { headers: { accept: 'text/html' } })
         if (res.ok) {
           reached = true
-          const cards = updateItems(await res.text(), today)
+          const cards = updateItems(await res.text(), fetchedAt)
           checked += cards.length
           found = cards.slice(0, 6)
         } else {
@@ -1540,11 +1834,13 @@ async function refreshNews(env) {
   items.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
   items = items.slice(0, 20)
 
-  const existing = await env.DB.prepare('SELECT id, source_url FROM news').all()
-  const known = new Set()
+  const existing = await env.DB.prepare('SELECT id, source_url, summary, added_by FROM news').all()
+  // Op id én bronlink, zodat een bericht dat eerder met een lege samenvatting
+  // is opgeslagen nu herkend en aangevuld wordt in plaats van overgeslagen.
+  const known = new Map()
   for (const row of existing.results || []) {
-    if (row.id) known.add(row.id)
-    if (row.source_url) known.add(row.source_url)
+    if (row.id) known.set(row.id, row)
+    if (row.source_url) known.set(row.source_url, row)
   }
 
   const stamp = now()
@@ -1557,7 +1853,24 @@ async function refreshNews(env) {
 
   for (const item of items) {
     const id = newsIdFor(item.link)
-    if (known.has(id) || known.has(item.link)) continue
+    // De hrefs uit een update-kaart mee, zodat de verkooplink later niet
+    // opnieuw uit de pagina gehaald hoeft te worden.
+    const links = Array.isArray(item.links) && item.links.length ? JSON.stringify(item.links.slice(0, 8)) : null
+    const current = known.get(id) || known.get(item.link)
+    if (current) {
+      // Een eerdere verversing kon de kaart wel opslaan maar de inleiding nog
+      // niet lezen. Vul die lege samenvatting alsnog aan, zodat de namen en de
+      // verkoopdatum uit hetzelfde bericht niet verloren blijven. Een bericht
+      // dat de gebruiker zelf toevoegde blijft ongemoeid.
+      const empty = current.summary == null || !String(current.summary).trim()
+      if (empty && item.summary && current.added_by === 'feed') {
+        await env.DB.prepare('UPDATE news SET summary = ?, links = COALESCE(?, links) WHERE id = ?')
+          .bind(item.summary, links, current.id)
+          .run()
+        current.summary = item.summary
+      }
+      continue
+    }
     // Wat lowlands.nl zelf plaatst is nieuws; bij de andere bronnen bepaalt de
     // titel of het een gerucht is.
     const kind =
@@ -1569,9 +1882,6 @@ async function refreshNews(env) {
             ? 'gerucht'
             : 'nieuws'
     const ticket = item.sale === true || ticketSaleNews(item, { official: item.official })
-    // De hrefs uit een update-kaart mee, zodat de verkooplink later niet
-    // opnieuw uit de pagina gehaald hoeft te worden.
-    const links = Array.isArray(item.links) && item.links.length ? JSON.stringify(item.links.slice(0, 8)) : null
     await env.DB.prepare(
       `INSERT INTO news (id, title, summary, kind, published_at, source_url, source_label, edition, links, important, flagged_by, flagged_at, added_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'feed', ?)`,
@@ -1591,8 +1901,9 @@ async function refreshNews(env) {
         stamp,
       )
       .run()
-    known.add(id)
-    known.add(item.link)
+    const inserted = { id, source_url: item.link, summary: item.summary || null, added_by: 'feed' }
+    known.set(id, inserted)
+    known.set(item.link, inserted)
     added += 1
 
     if (ticket && !ticketAlerted) {
@@ -1604,6 +1915,10 @@ async function refreshNews(env) {
       ticketAlerts += 1
     }
   }
+
+  // De namen uit een nieuwe officiële aankondiging staan meteen in de
+  // artiestenlijst; de volgende stand laat ze zien.
+  await syncConfirmedActsFromNews(env)
 
   return json({ ok: true, checked, added, ticketAlerts, error, sources: perSource })
 }
@@ -1665,7 +1980,80 @@ async function setImportant(env, user, id, important) {
   }
 }
 
+// De wenslijst is van jou: toevoegen en weghalen gelden voor je eigen lijst. De
+// ander ziet hem wel, zodat je weet waar jullie allebei op hopen. De id mag van de
+// app komen (dan houdt een wens die offline is gezet dezelfde id); anders maken we
+// er een.
+async function addWish(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const name = String((data && data.name) || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 80)
+  if (!name) return json({ error: 'Vul een artiest in' }, 400)
+
+  const askedGenre = String((data && data.genre) || '').trim()
+  const genre = tasteGenre(askedGenre)
+  if (askedGenre && !genre) return json({ error: 'Onbekend genre' }, 400)
+
+  const given = String((data && data.id) || '')
+  const id = /^wish-[0-9a-z-]{8,}$/i.test(given) ? given : `wish-${crypto.randomUUID()}`
+  const stamp = now()
+
+  // Dezelfde wens opnieuw (een herhaling uit de wachtrij, of een genre dat je
+  // later kiest) houdt zijn id en krijgt de nieuwe naam en het genre.
+  const own = await env.DB.prepare('SELECT id, created_at FROM wishes WHERE id = ? AND user_id = ?')
+    .bind(id, user.sub)
+    .first()
+  if (own) {
+    await env.DB.prepare('UPDATE wishes SET name = ?, genre = ? WHERE id = ?').bind(name, genre || null, id).run()
+    return json({
+      ok: true,
+      wish: { id, user_id: user.sub, name, genre: genre || null, created_at: own.created_at },
+    })
+  }
+
+  const existing = await env.DB.prepare('SELECT id FROM wishes WHERE user_id = ? AND LOWER(name) = LOWER(?)')
+    .bind(user.sub, name)
+    .first()
+  if (existing) {
+    if (genre) await env.DB.prepare('UPDATE wishes SET genre = ? WHERE id = ?').bind(genre, existing.id).run()
+    return json({ ok: true, duplicate: true, id: existing.id })
+  }
+
+  await env.DB.prepare('INSERT INTO wishes (id, user_id, name, genre, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, user.sub, name, genre || null, stamp)
+    .run()
+  return json({ ok: true, wish: { id, user_id: user.sub, name, genre: genre || null, created_at: stamp } })
+}
+
+async function removeWish(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String((data && data.id) || '')
+  if (!id) return json({ error: 'Onbekende wens' }, 400)
+  // Alleen je eigen wens: die van de ander laat je staan.
+  await env.DB.prepare('DELETE FROM wishes WHERE id = ? AND user_id = ?').bind(id, user.sub).run()
+  return json({ ok: true })
+}
+
 async function markNewsSeen(env, user, data) {
+  // Bij het verlaten van de app: alles wat er nu in de lijst staat is gezien. Het
+  // moment komt uit de nieuwslijst zelf, niet van de client, zodat een scheve
+  // klok de mertekens niet kan laten verspringen.
+  if (data && data.news) {
+    const latest = await env.DB.prepare('SELECT MAX(created_at) AS at FROM news').first()
+    const at = String((latest && latest.at) || '')
+    if (at) {
+      await env.DB.prepare("UPDATE users SET last_seen_news = MAX(COALESCE(last_seen_news, ''), ?) WHERE id = ?")
+        .bind(at, user.sub)
+        .run()
+    }
+    return json({ ok: true })
+  }
   const upTo = Number(data.upTo)
   if (!Number.isInteger(upTo) || upTo < 0) return json({ error: 'Ongeldige waarde' }, 400)
   await env.DB.prepare('UPDATE users SET last_seen_alert = MAX(COALESCE(last_seen_alert, 0), ?) WHERE id = ?')
@@ -1800,23 +2188,368 @@ async function hideCandidate(env, user, data) {
   return json({ ok: true, actId, name: act.name, hidden: Boolean(hidden) })
 }
 
-// Een vakje in de paklijst afvinken of terugzetten. Jullie delen de lijst, dus de
-// naam van wie het laatst afvinkte komt erbij te staan: handig als je elkaars
-// spullen meeneemt.
+const PACKING_SCOPES = new Set(['shared', 'both', 'owner'])
+
+function packingScopeValue(value) {
+  const scope = String(value || '')
+  return PACKING_SCOPES.has(scope) ? scope : null
+}
+
+async function packingUser(env, id) {
+  const userId = String(id || '').trim()
+  if (!userId) return null
+  return env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(userId).first()
+}
+
+// De opgeslagen rij zoals de app hem nodig heeft. Bij een gedeeld item is er
+// één vinkje; bij "allebei" of één iemand telt de tabel packing_checks. Het
+// item is pas klaar als iedereen die het nodig heeft, het heeft afgevinkt.
+function packingState(rows, users, checks) {
+  const byItem = new Map()
+  for (const check of checks) {
+    if (!byItem.has(check.item_id)) byItem.set(check.item_id, new Map())
+    byItem.get(check.item_id).set(check.user_id, check)
+  }
+  const userById = new Map(users.map((entry) => [entry.id, entry]))
+  return rows.map((row) => {
+    let scope = packingScopeValue(row.scope) || 'shared'
+    let ownerId = row.owner_id || null
+    if (scope === 'owner' && !userById.has(ownerId)) {
+      scope = 'shared'
+      ownerId = null
+    }
+    const itemChecks = byItem.get(row.id) || new Map()
+    if (scope === 'shared') {
+      return {
+        ...row,
+        scope,
+        owner_id: ownerId,
+        buy: Number(row.buy) ? 1 : 0,
+        checked: Number(row.checked) ? 1 : 0,
+        checks: [],
+      }
+    }
+    const needed = scope === 'owner' ? [userById.get(ownerId)] : users
+    const rowsForItem = needed.filter(Boolean).map((entry) => {
+      const check = itemChecks.get(entry.id)
+      return {
+        user_id: entry.id,
+        name: entry.name,
+        checked: check && Number(check.checked) ? 1 : 0,
+        checked_at: check ? check.checked_at : null,
+      }
+    })
+    const done = rowsForItem.length > 0 && rowsForItem.every((check) => check.checked)
+    const doneNames = rowsForItem.filter((check) => check.checked).map((check) => check.name)
+    return {
+      ...row,
+      scope,
+      owner_id: ownerId,
+      buy: Number(row.buy) ? 1 : 0,
+      checked: done ? 1 : 0,
+      checked_by: doneNames.length ? doneNames.join(' + ') : null,
+      checked_at: done ? row.checked_at : null,
+      checks: rowsForItem,
+    }
+  })
+}
+
+// Een vakje in de paklijst afvinken of terugzetten. Bij een gedeeld item is één
+// vinkje genoeg; bij "allebei" houdt iedereen zijn eigen vinkje, en bij één
+// iemand telt alleen dat vinkje. Jullie delen de lijst, dus je mag ook het
+// vinkje van de ander zetten als je diens spullen meeneemt.
 async function setPacking(env, user, data) {
   const me = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(user.sub).first()
   if (!me) return json({ error: 'Join required' }, 403)
 
   const id = String(data.id || '').trim()
   if (!id) return json({ error: 'Onbekend item' }, 400)
-  const row = await env.DB.prepare(`SELECT id FROM packing WHERE id = ? AND edition = '2027'`).bind(id).first()
+  const row = await env.DB.prepare(
+    `SELECT id, scope, owner_id FROM packing WHERE id = ? AND edition = '2027' AND COALESCE(hidden, 0) = 0`,
+  )
+    .bind(id)
+    .first()
   if (!row) return json({ error: 'Onbekend item' }, 404)
 
+  const scope = packingScopeValue(row.scope) || 'shared'
   const checked = data.checked === false ? 0 : 1
-  await env.DB.prepare('UPDATE packing SET checked = ?, checked_by = ?, checked_at = ? WHERE id = ?')
-    .bind(checked, checked ? me.name : null, checked ? now() : null, id)
+  if (scope === 'shared') {
+    await env.DB.prepare(
+      `UPDATE packing SET checked = ?, checked_by = ?, checked_at = ?,
+         buy = CASE WHEN ? = 1 THEN 0 ELSE buy END
+       WHERE id = ?`,
+    )
+      .bind(checked, checked ? me.name : null, checked ? now() : null, checked, id)
+      .run()
+    return json({ ok: true, id, checked: Boolean(checked) })
+  }
+
+  let target = me
+  if (scope === 'owner') {
+    target = await packingUser(env, row.owner_id)
+    if (!target) return json({ error: 'Dit item heeft nog geen eigenaar' }, 400)
+  } else if (data.for) {
+    target = await packingUser(env, data.for)
+    if (!target) return json({ error: 'Onbekende gebruiker' }, 400)
+  }
+
+  if (checked) {
+    await env.DB.prepare(
+      `INSERT INTO packing_checks (item_id, user_id, checked, checked_at)
+       VALUES (?, ?, 1, ?)
+       ON CONFLICT (item_id, user_id) DO UPDATE SET checked = 1, checked_at = excluded.checked_at`,
+    )
+      .bind(id, target.id, now())
+      .run()
+  } else {
+    await env.DB.prepare('DELETE FROM packing_checks WHERE item_id = ? AND user_id = ?')
+      .bind(id, target.id)
+      .run()
+  }
+
+  const users = await env.DB.prepare('SELECT id, name FROM users ORDER BY joined_at').all()
+  const checks = await env.DB.prepare(
+    'SELECT user_id FROM packing_checks WHERE item_id = ? AND checked = 1',
+  )
+    .bind(id)
+    .all()
+  const doneIds = new Set((checks.results || []).map((entry) => entry.user_id))
+  const people = users.results || []
+  const done = scope === 'owner' ? doneIds.has(target.id) : people.length > 0 && people.every((entry) => doneIds.has(entry.id))
+  const doneNames = people.filter((entry) => doneIds.has(entry.id)).map((entry) => entry.name)
+  const stamp = done ? now() : null
+  await env.DB.prepare(
+    `UPDATE packing SET checked = ?, checked_by = ?, checked_at = ?,
+       buy = CASE WHEN ? = 1 THEN 0 ELSE buy END
+     WHERE id = ?`,
+  )
+    .bind(done ? 1 : 0, doneNames.length ? doneNames.join(' + ') : null, stamp, done ? 1 : 0, id)
     .run()
-  return json({ ok: true, id, checked: Boolean(checked) })
+  return json({ ok: true, id, checked: Boolean(done), for: target.id })
+}
+
+// Voor wie het item is, wie het meeneemt en of het nog gekocht moet worden.
+// Een wijziging van de doelgroep wist de oude vinkjes: die hoorden bij de vorige
+// keuze. Alleen een andere "neemt mee" bij een gedeeld item laat het vinkje staan.
+async function setPackingMeta(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '').trim()
+  if (!id) return json({ error: 'Onbekend item' }, 400)
+  const row = await env.DB.prepare(
+    `SELECT id, scope, owner_id, buy FROM packing WHERE id = ? AND edition = '2027' AND COALESCE(hidden, 0) = 0`,
+  )
+    .bind(id)
+    .first()
+  if (!row) return json({ error: 'Onbekend item' }, 404)
+
+  const currentScope = packingScopeValue(row.scope) || 'shared'
+  const askedScope = data.scope === undefined ? currentScope : packingScopeValue(data.scope)
+  if (!askedScope) return json({ error: 'Onbekende keuze' }, 400)
+  let owner = data.owner === undefined ? row.owner_id || null : String(data.owner || '').trim() || null
+  if (askedScope === 'both') owner = null
+  if (askedScope === 'owner') {
+    const target = await packingUser(env, owner)
+    if (!target) return json({ error: 'Kies een persoon' }, 400)
+    owner = target.id
+  } else if (askedScope === 'shared' && owner) {
+    const target = await packingUser(env, owner)
+    if (!target) return json({ error: 'Onbekende gebruiker' }, 400)
+    owner = target.id
+  }
+
+  const buy = data.buy === undefined ? (Number(row.buy) ? 1 : 0) : data.buy ? 1 : 0
+  const changed = askedScope !== currentScope || (askedScope !== 'shared' && owner !== (row.owner_id || null))
+  await env.DB.prepare(
+    `UPDATE packing SET scope = ?, owner_id = ?, buy = ?,
+       checked = CASE WHEN ? = 1 THEN 0 ELSE checked END,
+       checked_by = CASE WHEN ? = 1 THEN NULL ELSE checked_by END,
+       checked_at = CASE WHEN ? = 1 THEN NULL ELSE checked_at END
+     WHERE id = ?`,
+  )
+    .bind(askedScope, owner, buy, changed ? 1 : 0, changed ? 1 : 0, changed ? 1 : 0, id)
+    .run()
+  if (changed) {
+    await env.DB.prepare('DELETE FROM packing_checks WHERE item_id = ?').bind(id).run()
+  }
+  return json({ ok: true, id, scope: askedScope, owner, buy: Boolean(buy) })
+}
+
+// Eigen spullen toevoegen. De bronlijst blijft onaangeroerd: custom = 1 zorgt
+// dat een nieuwe PACKING_VERSION deze rijen nooit opruimt.
+async function addPackingItem(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const label = String(data.label || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+  if (!label) return json({ error: 'Vul een item in' }, 400)
+  if (label.length > 120) return json({ error: 'Het item is te lang (max. 120 tekens)' }, 400)
+  const group = String(data.group || '')
+  if (!PACKING.some((entry) => entry.group === group)) return json({ error: 'Onbekende groep' }, 400)
+  const scope = data.scope === undefined ? 'shared' : packingScopeValue(data.scope)
+  if (!scope) return json({ error: 'Onbekende keuze' }, 400)
+  let owner = String(data.owner || '').trim() || null
+  if (scope === 'both') owner = null
+  if (scope === 'owner') {
+    const target = await packingUser(env, owner)
+    if (!target) return json({ error: 'Kies een persoon' }, 400)
+    owner = target.id
+  } else if (scope === 'shared' && owner) {
+    const target = await packingUser(env, owner)
+    if (!target) return json({ error: 'Onbekende gebruiker' }, 400)
+    owner = target.id
+  }
+
+  // De app mag de id al meegeven, zodat een offline toegevoegd item na het
+  // verzenden dezelfde id houdt. Alleen eigen ids; nooit een bronrij overschrijven.
+  const wanted = String(data.id || '').trim()
+  if (wanted && !/^custom-[a-z0-9-]{8,64}$/i.test(wanted)) return json({ error: 'Ongeldig item' }, 400)
+
+  // Hetzelfde label is hetzelfde item. Een zichtbaar item houden we zoals het
+  // is; stond het verborgen (weggehaald), dan komt het terug met zijn groep en
+  // zijn oude vinkje in plaats van als tweede regel.
+  const key = packingLabelKey(label)
+  const all = await env.DB.prepare(
+    `SELECT id, label, group_label, hidden FROM packing WHERE edition = '2027'`,
+  ).all()
+  const rows = all.results || []
+  const duplicate =
+    rows.find((row) => !Number(row.hidden) && packingLabelKey(row.label) === key) ||
+    rows.find((row) => packingLabelKey(row.label) === key)
+  if (duplicate) {
+    const restored = Boolean(Number(duplicate.hidden))
+    if (restored) {
+      await env.DB.prepare(`UPDATE packing SET hidden = 0 WHERE id = ? AND edition = '2027'`)
+        .bind(duplicate.id)
+        .run()
+    }
+    return json({
+      ok: true,
+      id: duplicate.id,
+      group: duplicate.group_label,
+      label: duplicate.label,
+      duplicate: true,
+      restored,
+    })
+  }
+
+  const last = await env.DB.prepare(
+    `SELECT COALESCE(MAX(sort), -1) AS last FROM packing WHERE edition = '2027'`,
+  ).first()
+  const sort = Number((last && last.last) || -1) + 1
+  const id = wanted || `custom-${crypto.randomUUID()}`
+  // Opnieuw proberen na een verloren antwoord mag geen tweede rij opleveren.
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO packing (id, edition, group_label, label, sort, checked, custom, scope, owner_id)
+     VALUES (?, '2027', ?, ?, ?, 0, 1, ?, ?)`,
+  )
+    .bind(id, group, label, sort, scope, owner)
+    .run()
+  return json({ ok: true, id, scope, owner })
+}
+
+// Een notitie bij een item zetten, en bij een eigen item ook de naam en de
+// groep aanpassen. De lijst van Festileaks houdt zijn eigen naam en groep,
+// anders raakt een volgende versie van de lijst in de war.
+async function editPackingItem(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '').trim()
+  if (!id) return json({ error: 'Onbekend item' }, 400)
+  // Eén lezing van de hele lijst: bestaat het item, is het van jou, en staat de
+  // nieuwe naam er al bij — ook als dat item in de prullenbak staat? De
+  // dubbelcheck hoeft zo geen tweede query over dezelfde rijen.
+  const list = await env.DB.prepare(
+    `SELECT id, label, group_label, custom, hidden FROM packing WHERE edition = '2027'`,
+  ).all()
+  const rows = list.results || []
+  const row = rows.find((entry) => entry.id === id && !Number(entry.hidden))
+  if (!row) return json({ error: 'Onbekend item' }, 404)
+  const custom = Boolean(Number(row.custom))
+
+  // Naam en groep van de Festileaks-lijst blijven zoals de bron ze geeft; de
+  // seed werkt ze bij en een volgende lijstversie moet ze herkennen. Alleen een
+  // eigen item mag ze aanpassen. De notitie mag bij elk item.
+  let label = row.label
+  let group = row.group_label
+  if (custom) {
+    label = String(data.label || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+    if (!label) return json({ error: 'Vul een item in' }, 400)
+    if (label.length > 120) return json({ error: 'Het item is te lang (max. 120 tekens)' }, 400)
+    group = String(data.group || '')
+    if (!PACKING.some((entry) => entry.group === group)) return json({ error: 'Onbekende groep' }, 400)
+
+    // Hernoemen naar een naam die al in de lijst staat zou alsnog een dubbel
+    // opleveren; het item zelf telt daarbij niet mee.
+    const key = packingLabelKey(label)
+    const dubbel = rows.find(
+      (entry) => String(entry.id) !== String(id) && packingLabelKey(entry.label) === key,
+    )
+    if (dubbel) {
+      // Een verborgen item terugzetten zou alsnog twee dezelfde rijen geven; zeg
+      // waar het staat en laat de keuze aan de gebruiker.
+      return Number(dubbel.hidden)
+        ? json({ error: 'Dat item staat in de prullenbak — zet het daar eerst terug' }, 409)
+        : json({ error: 'Dat item staat er al bij' }, 409)
+    }
+  }
+
+  // Een notitie is vrije tekst, maar wel één regel: de lijst blijft leesbaar.
+  // Dezelfde regel als in de app, zodat offline en online hetzelfde staat.
+  const note = packingNote(data.note)
+  if (note.length > 280) return json({ error: 'De notitie is te lang (max. 280 tekens)' }, 400)
+
+  await env.DB.prepare(
+    `UPDATE packing SET label = ?, group_label = ?, note = ? WHERE id = ? AND edition = '2027'`,
+  )
+    .bind(label, group, note || null, id)
+    .run()
+  return json({ ok: true, id, label, group, note: note || null })
+}
+
+// Weghalen verbergt het item: de rij blijft bestaan, zodat een volgende
+// versie van de bronlijst hem niet opnieuw toevoegt en een vinkje niet verdwijnt.
+async function removePackingItem(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '').trim()
+  if (!id) return json({ error: 'Onbekend item' }, 400)
+  const row = await env.DB.prepare(
+    `SELECT id FROM packing WHERE id = ? AND edition = '2027' AND COALESCE(hidden, 0) = 0`,
+  )
+    .bind(id)
+    .first()
+  if (!row) return json({ error: 'Onbekend item' }, 404)
+
+  await env.DB.prepare(`UPDATE packing SET hidden = 1 WHERE id = ? AND edition = '2027'`).bind(id).run()
+  return json({ ok: true, id })
+}
+
+// Een mis-tik terugdraaien: het item stond nog in de tabel, alleen verborgen.
+// Dat is ook de weg terug uit de prullenbak.
+// Het oude vinkje blijft daardoor staan.
+async function restorePackingItem(env, user, data) {
+  const me = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(user.sub).first()
+  if (!me) return json({ error: 'Join required' }, 403)
+
+  const id = String(data.id || '').trim()
+  if (!id) return json({ error: 'Onbekend item' }, 400)
+  const row = await env.DB.prepare(
+    `SELECT id FROM packing WHERE id = ? AND edition = '2027' AND COALESCE(hidden, 0) = 1`,
+  )
+    .bind(id)
+    .first()
+  if (!row) return json({ error: 'Item is niet verwijderd' }, 404)
+
+  await env.DB.prepare(`UPDATE packing SET hidden = 0 WHERE id = ? AND edition = '2027'`).bind(id).run()
+  return json({ ok: true, id })
 }
 
 /* --------------------------------- edities -------------------------------- */

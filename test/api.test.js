@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 
 import { Miniflare } from 'miniflare'
 
+import { PACKING_VERSION } from '../public/packing.js'
+
 execFileSync(process.execPath, ['test/build-test-worker.mjs'], { stdio: 'inherit' })
 
 const ORIGIN = 'http://localhost'
@@ -99,6 +101,14 @@ test('overschakelen naar 2027 geeft de gerucht-kandidaten en een lege planning',
     'geen dag, tijd of podium verzonnen voor een kandidaat',
   )
   assert.ok(data.acts.every((a) => a.source_url), 'elke kandidaat heeft een bron')
+  assert.ok(
+    data.acts.every((a) => a.source_name && /^\d{4}-\d{2}-\d{2}$/.test(a.source_date || '')),
+    'elke kandidaat noemt de bron bij naam en de datum waarop die de naam noemde',
+  )
+  assert.ok(
+    data.acts.every((a) => a.source_title && a.source_quote),
+    'elke kandidaat noemt de kop van het stuk en de letterlijke passage waarin de naam aan Lowlands hangt',
+  )
   assert.ok(
     data.acts
       .filter((a) => a.status === 'speculation')
@@ -385,6 +395,37 @@ test('bel eraf haalt de waarschuwing weg', async () => {
   assert.equal(after.newsAlerts.filter((a) => a.news_id === item.id).length, 0)
 })
 
+test('nieuws sinds je vorige bezoek krijgt een merkteken', async () => {
+  // Zonder eerder bezoek is niets nieuw: de bestaande lijst is niet ineens helemaal nieuw.
+  assert.ok((await state('u2')).news.every((n) => n.isNew === false))
+
+  // De app verlaat: alles wat er nu staat geldt als gezien.
+  const seen = await call('/api/news/seen', { user: 'u2', method: 'POST', body: { news: true } })
+  assert.equal(seen.status, 200)
+  assert.ok((await state('u2')).news.every((n) => n.isNew === false))
+
+  // Een milliseconde ruimte, zodat het nieuwe bericht zeker later is dan het moment.
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const added = await call('/api/news', {
+    user: 'u1',
+    method: 'POST',
+    body: {
+      title: 'Merktest',
+      summary: 'Sinds je vorige bezoek',
+      kind: 'nieuws',
+      publishedAt: new Date().toISOString().slice(0, 10),
+      sourceUrl: 'https://example.com/merktest',
+    },
+  })
+  assert.equal(added.status, 200)
+
+  const after = await state('u2')
+  assert.equal(after.news.find((n) => n.id === added.data.id).isNew, true)
+  assert.equal(after.news.filter((n) => n.isNew).length, 1, 'alleen het nieuwe bericht telt')
+  // Per account: u1 heeft niets als gezien gemarkeerd.
+  assert.equal((await state('u1')).news.find((n) => n.id === added.data.id).isNew, false)
+})
+
 test('ongeldig nieuws wordt geweigerd en een rare datum valt terug op vandaag', async () => {
   const empty = await call('/api/news', { user: 'u1', method: 'POST', body: { title: '   ' } })
   assert.equal(empty.status, 400)
@@ -410,6 +451,100 @@ test('ongeldig nieuws wordt geweigerd en een rare datum valt terug op vandaag', 
   assert.match(created.published_at, /^\d{4}-\d{2}-\d{2}$/)
   assert.equal(created.kind, 'nieuws')
   assert.equal(created.source_url, null)
+})
+
+test('wensen zijn per account en blijven van jou', async () => {
+  const added = await call('/api/wish', { user: 'u1', method: 'POST', body: { name: '  Froukje  ' } })
+  assert.equal(added.status, 200)
+  assert.equal(added.data.wish.name, 'Froukje', 'naam wordt opgeschoond')
+
+  const again = await call('/api/wish', { user: 'u1', method: 'POST', body: { name: 'froukje' } })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.duplicate, true, 'dezelfde wens komt er niet twee keer in')
+
+  const other = await call('/api/wish', { user: 'u2', method: 'POST', body: { name: 'Froukje' } })
+  assert.equal(other.status, 200)
+  const both = await state('u1')
+  assert.equal(both.wishes.filter((w) => /^froukje$/i.test(w.name)).length, 2, 'allebei mogen dezelfde artiest wensen')
+
+  // Een id van de app (uit de wachtrij) blijft de id.
+  const queued = await call('/api/wish', { user: 'u1', method: 'POST', body: { id: 'wish-test-0001', name: 'Spinvis' } })
+  assert.equal(queued.data.wish.id, 'wish-test-0001')
+
+  // Weghalen kan alleen je eigen wens.
+  const mine = both.wishes.find((w) => w.name === 'Froukje' && w.user_id === 'u1')
+  await call('/api/wish/remove', { user: 'u2', method: 'POST', body: { id: mine.id } })
+  assert.ok((await state('u1')).wishes.some((w) => w.id === mine.id), 'andermans wens blijft staan')
+  await call('/api/wish/remove', { user: 'u1', method: 'POST', body: { id: mine.id } })
+  const after = await state('u1')
+  assert.ok(!after.wishes.some((w) => w.id === mine.id))
+  assert.ok(after.wishes.some((w) => w.user_id === 'u2' && w.name === 'Froukje'))
+
+  const empty = await call('/api/wish', { user: 'u1', method: 'POST', body: { name: '   ' } })
+  assert.equal(empty.status, 400)
+
+  const foreign = await call('/api/wish', {
+    user: 'u1',
+    method: 'POST',
+    origin: 'https://kwaad.example',
+    body: { name: 'Kwaad' },
+  })
+  assert.equal(foreign.status, 403)
+})
+
+test('een zelf gekozen genre telt mee voor de smaak', async () => {
+  const genres = (await state('u1')).genres
+  assert.equal(genres.length, 7, 'de korte lijst komt uit de Worker')
+  assert.ok(genres.every((entry) => entry.key && entry.label))
+
+  const added = await call('/api/wish', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'wish-genre-0001', name: 'Zelfgekozen Band', genre: 'pop' },
+  })
+  assert.equal(added.status, 200)
+  assert.equal(added.data.wish.genre, 'pop')
+  assert.equal((await state('u1')).wishes.find((w) => w.id === 'wish-genre-0001').genre, 'pop')
+
+  const bad = await call('/api/wish', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'wish-genre-0001', name: 'Zelfgekozen Band', genre: 'onzin' },
+  })
+  assert.equal(bad.status, 400, 'een genre buiten de lijst wordt geweigerd')
+
+  // Later bijstellen kan met dezelfde id; het profiel rekent opnieuw.
+  await call('/api/wish', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'wish-genre-0001', name: 'Zelfgekozen Band', genre: 'rock' },
+  })
+  const after = await state('u1')
+  assert.equal(after.wishes.find((w) => w.id === 'wish-genre-0001').genre, 'rock')
+  const rock = after.taste.families.find((family) => family.key === 'rock')
+  assert.ok(rock && rock.weight >= 3, 'het gekozen genre weegt mee voor een artiest die de app niet kent')
+  assert.ok(rock.examples.includes('Zelfgekozen Band'))
+
+  // Een genre kiezen bij een artiest, en het weer wissen.
+  const actId = 'rumor-tovelo'
+  const chosen = await call('/api/act-genre', {
+    user: 'u1',
+    method: 'POST',
+    body: { actId, genre: 'electronic' },
+  })
+  assert.equal(chosen.status, 200)
+  assert.equal((await state('u1')).acts.find((a) => a.id === actId).genre_chosen, 'electronic')
+
+  const badAct = await call('/api/act-genre', {
+    user: 'u1',
+    method: 'POST',
+    body: { actId, genre: 'onzin' },
+  })
+  assert.equal(badAct.status, 400)
+
+  const cleared = await call('/api/act-genre', { user: 'u1', method: 'POST', body: { actId, genre: '' } })
+  assert.equal(cleared.status, 200)
+  assert.equal((await state('u1')).acts.find((a) => a.id === actId).genre_chosen, null)
 })
 
 test('notities, keuzes en looptijden worden gedeeld en gevalideerd', async () => {
@@ -1035,4 +1170,462 @@ test('de paklijst komt mee in de stand en een vinkje blijft staan', async () => 
   assert.equal(onbekend.status, 404)
   const leeg = await call('/api/packing/check', { user: 'u1', method: 'POST', body: {} })
   assert.equal(leeg.status, 400)
+})
+
+test('een paklijstitem kan voor allebei, voor één iemand of gedeeld zijn', async () => {
+  const before = await state('u1')
+  const eric = before.users.find((user) => user.id === 'u1')
+  const guusje = before.users.find((user) => user.id === 'u2')
+  const added = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Test persoonlijk', group: 'Verzorging', scope: 'both' },
+  })
+  assert.equal(added.status, 200)
+  const id = added.data.id
+  const row = async () => (await state('u1')).packing.find((item) => item.id === id)
+
+  let item = await row()
+  assert.equal(item.scope, 'both')
+  assert.equal(item.owner_id, null)
+  assert.equal(item.checks.length, 2, 'allebei betekent een vinkje per persoon')
+  assert.ok(item.checks.every((check) => check.checked === 0))
+
+  // Kopen staat los van inpakken; het blijft staan tot het item klaar is.
+  const meta = await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, scope: 'both', owner: null, buy: 1 },
+  })
+  assert.equal(meta.status, 200)
+  item = await row()
+  assert.equal(item.buy, 1)
+  assert.equal(item.checked, 0)
+
+  const first = await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id, checked: true } })
+  assert.equal(first.status, 200)
+  item = await row()
+  assert.equal(item.checked, 0, 'één van de twee is nog niet klaar')
+  assert.equal(item.checks.find((check) => check.user_id === 'u1').checked, 1)
+  assert.equal(item.checked_by, eric.name)
+  assert.equal(item.buy, 1)
+
+  const second = await call('/api/packing/check', {
+    user: 'u2',
+    method: 'POST',
+    body: { id, checked: true, for: 'u2' },
+  })
+  assert.equal(second.status, 200)
+  item = await row()
+  assert.equal(item.checked, 1)
+  assert.equal(item.checked_by, `${eric.name} + ${guusje.name}`)
+  assert.equal(item.buy, 0, 'afgevinkt betekent gekocht')
+
+  // Eén iemand: de keuze wist de oude vinkjes en alleen dat vinkje telt.
+  await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, scope: 'owner', owner: 'u2', buy: 0 },
+  })
+  item = await row()
+  assert.equal(item.scope, 'owner')
+  assert.equal(item.owner_id, 'u2')
+  assert.deepEqual(item.checks.map((check) => check.user_id), ['u2'])
+  assert.equal(item.checked, 0, 'de oude vinkjes horen niet bij de nieuwe keuze')
+
+  const forGuusje = await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id, checked: true } })
+  assert.equal(forGuusje.status, 200)
+  assert.equal(forGuusje.data.for, 'u2', 'de server zet het vinkje bij de eigenaar')
+  item = await row()
+  assert.equal(item.checked, 1)
+  assert.equal(item.checked_by, guusje.name)
+  await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id, checked: false } })
+
+  // Gedeeld met een eigenaar: één vinkje, en de eigenaar staat erbij.
+  await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, scope: 'shared', owner: 'u1', buy: 1 },
+  })
+  item = await row()
+  assert.equal(item.scope, 'shared')
+  assert.equal(item.owner_id, 'u1')
+  assert.deepEqual(item.checks, [])
+  assert.equal(item.buy, 1)
+
+  await call('/api/packing/check', { user: 'u2', method: 'POST', body: { id, checked: true } })
+  item = await row()
+  assert.equal(item.checked, 1)
+  assert.equal(item.checked_by, guusje.name)
+  assert.equal(item.buy, 0)
+
+  await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, scope: 'shared', owner: null, buy: 0 },
+  })
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id } })
+})
+
+test('hetzelfde paklijstitem nog eens toevoegen maakt geen tweede regel', async () => {
+  const first = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Dubbel testitem', group: 'Vaak vergeten' },
+  })
+  assert.equal(first.status, 200)
+
+  const again = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: '  dubbel   TESTITEM. ', group: 'Kamperen / Camping' },
+  })
+  assert.equal(again.status, 200)
+  assert.equal(again.data.duplicate, true)
+  assert.equal(again.data.id, first.data.id, 'het bestaande item blijft staan')
+  assert.equal(again.data.group, 'Vaak vergeten')
+  const rows = (await state('u1')).packing.filter((item) => /dubbel testitem/i.test(item.label))
+  assert.equal(rows.length, 1, 'geen tweede rij met hetzelfde label')
+
+  // Weghalen en opnieuw toevoegen zet hetzelfde item terug, met zijn vinkje.
+  await call('/api/packing/check', { user: 'u1', method: 'POST', body: { id: first.data.id, checked: true } })
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: first.data.id } })
+  assert.ok(!(await state('u1')).packing.some((item) => item.id === first.data.id))
+
+  const back = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Dubbel testitem', group: 'Kamperen / Camping' },
+  })
+  assert.equal(back.status, 200)
+  assert.equal(back.data.restored, true)
+  assert.equal(back.data.id, first.data.id, 'het verwijderde item komt terug')
+  const row = (await state('u1')).packing.find((item) => item.id === first.data.id)
+  assert.ok(row, 'het item staat weer in de lijst')
+  assert.equal(row.group_label, 'Vaak vergeten', 'het item houdt zijn eigen groep')
+  assert.equal(row.checked, 1, 'en zijn oude vinkje')
+
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: first.data.id } })
+})
+
+test('een eigen paklijstitem kun je hernoemen, verplaatsen en van een notitie voorzien', async () => {
+  const added = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Notitie testitem', group: 'Vaak vergeten' },
+  })
+  assert.equal(added.status, 200)
+  const id = added.data.id
+
+  // Een item uit de bronlijst houdt zijn naam en groep, maar krijgt wel een
+  // notitie. Zo blijft de bron herkenbaar voor een volgende lijstversie.
+  const bron = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: {
+      id: 'je-festivalticket',
+      label: 'Iets anders',
+      group: 'Verzorging',
+      note: '  zit  in het  mapje ',
+    },
+  })
+  assert.equal(bron.status, 200)
+  assert.equal(bron.data.label, 'Je festivalticket', 'de naam van de bron blijft')
+  assert.equal(bron.data.group, 'Ticket, (reis)documenten en geld', 'en de groep ook')
+  assert.equal(bron.data.note, 'zit in het mapje')
+  const bronRow = (await state('u1')).packing.find((item) => item.id === 'je-festivalticket')
+  assert.equal(bronRow.label, 'Je festivalticket')
+  assert.equal(bronRow.group_label, 'Ticket, (reis)documenten en geld')
+  assert.equal(bronRow.note, 'zit in het mapje')
+  // Notitie weer leeg, zodat hij niet doorwerkt in de rest van de tests.
+  await call('/api/packing/edit', { user: 'u1', method: 'POST', body: { id: 'je-festivalticket', note: '' } })
+
+  const edited = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, label: '  Notitie   testitem 2 ', group: 'Verzorging', note: '  ligt  in de blauwe tas ' },
+  })
+  assert.equal(edited.status, 200)
+  const row = (await state('u1')).packing.find((item) => item.id === id)
+  assert.equal(row.label, 'Notitie testitem 2', 'witruimte is opgeruimd')
+  assert.equal(row.group_label, 'Verzorging', 'het item staat in de nieuwe groep')
+  assert.equal(row.note, 'ligt in de blauwe tas')
+
+  // Hernoemen naar een naam die er al is, maakt geen dubbel.
+  await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Ander eigen item', group: 'Verzorging' },
+  })
+  const dubbel = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, label: 'ander EIGEN item.', group: 'Verzorging' },
+  })
+  assert.equal(dubbel.status, 409)
+  assert.equal((await state('u1')).packing.find((item) => item.id === id).label, 'Notitie testitem 2')
+
+  // Hernoemen naar de naam van iets in de prullenbak levert geen dubbel paar
+  // op: dat item moet eerst terug. De melding zegt waar het staat.
+  const weg = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Prullenbak dubbel', group: 'Verzorging' },
+  })
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: weg.data.id } })
+  const naarTrash = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, label: 'prullenbak  DUBBEL', group: 'Verzorging' },
+  })
+  assert.equal(naarTrash.status, 409)
+  assert.match(naarTrash.data.error, /prullenbak/i)
+  const na = await state('u1')
+  assert.equal(na.packing.find((item) => item.id === id).label, 'Notitie testitem 2')
+  assert.ok(!na.packing.some((row) => row.label === 'Prullenbak dubbel'), 'geen tweede zichtbare rij')
+  assert.equal(
+    na.packingTrash.filter((row) => row.label === 'Prullenbak dubbel').length,
+    1,
+    'het verborgene blijft in de prullenbak staan',
+  )
+
+  // Een lege naam of een te lange notitie wordt geweigerd.
+  const leeg = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, label: '   ', group: 'Verzorging' },
+  })
+  assert.equal(leeg.status, 400)
+  const lang = await call('/api/packing/edit', {
+    user: 'u1',
+    method: 'POST',
+    body: { id, label: 'Notitie testitem 2', group: 'Verzorging', note: 'x'.repeat(281) },
+  })
+  assert.equal(lang.status, 400)
+})
+
+test('wat je weghaalt staat in de prullenbak en komt van daar terug', async () => {
+  const added = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Prullenbak testitem', group: 'Vaak vergeten' },
+  })
+  const id = added.data.id
+  assert.ok(
+    !(await state('u1')).packingTrash.some((row) => row.id === id),
+    'een zichtbaar item staat niet in de prullenbak',
+  )
+
+  const removed = await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id } })
+  assert.equal(removed.status, 200)
+  const after = await state('u1')
+  assert.ok(!after.packing.some((row) => row.id === id), 'het item is uit de lijst')
+  const trash = after.packingTrash.find((row) => row.id === id)
+  assert.ok(trash, 'het item staat in de prullenbak')
+  assert.equal(trash.label, 'Prullenbak testitem')
+  assert.equal(trash.group_label, 'Vaak vergeten')
+  // Genoeg om het item ook offline terug te zetten zoals het was.
+  assert.equal(trash.scope, 'shared')
+  assert.equal(trash.checked, 0)
+  assert.equal(trash.custom, 1)
+  assert.equal(typeof trash.sort, 'number')
+
+  const restored = await call('/api/packing/restore', { user: 'u1', method: 'POST', body: { id } })
+  assert.equal(restored.status, 200)
+  const back = await state('u1')
+  assert.ok(back.packing.some((row) => row.id === id), 'terug in de lijst')
+  assert.ok(!back.packingTrash.some((row) => row.id === id), 'en uit de prullenbak')
+})
+
+test('een onbekende doelgroep of eigenaar wordt geweigerd', async () => {
+  const item = (await state('u1')).packing.find((row) => row.scope === 'shared')
+  const scope = await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: item.id, scope: 'iedereen' },
+  })
+  assert.equal(scope.status, 400)
+
+  const owner = await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: item.id, scope: 'owner', owner: null },
+  })
+  assert.equal(owner.status, 400)
+
+  const unknown = await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: item.id, scope: 'shared', owner: 'bestaat-niet' },
+  })
+  assert.equal(unknown.status, 400)
+
+  const missing = await call('/api/packing/meta', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'bestaat-niet', scope: 'shared' },
+  })
+  assert.equal(missing.status, 404)
+
+  const addOwner = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Zonder persoon', group: 'Verzorging', scope: 'owner' },
+  })
+  assert.equal(addOwner.status, 400)
+})
+
+test('je kunt zelf een paklijstitem toevoegen, weghalen en terughalen', async () => {
+  const clientId = 'custom-offline-12345678'
+  const added = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: clientId, label: '  Testitem voor de paklijst  ', group: 'Vaak vergeten' },
+  })
+  assert.equal(added.status, 200)
+  assert.equal(added.data.id, clientId, 'de app mag de id meegeven voor offline toevoegen')
+
+  const row = (await state('u1')).packing.find((item) => item.id === added.data.id)
+  assert.ok(row, 'het item staat in de lijst')
+  assert.equal(row.label, 'Testitem voor de paklijst', 'witruimte is opgeruimd')
+  assert.equal(row.group_label, 'Vaak vergeten')
+  assert.equal(row.checked, 0)
+
+  // Opnieuw proberen na een verloren antwoord mag geen tweede rij maken.
+  const retry = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: clientId, label: 'Ander label', group: 'Kleding' },
+  })
+  assert.equal(retry.status, 200)
+  const same = (await state('u1')).packing.filter((item) => item.id === clientId)
+  assert.equal(same.length, 1, 'hetzelfde id staat er maar één keer in')
+  assert.equal(same[0].label, 'Testitem voor de paklijst', 'de eerste toevoeging blijft staan')
+
+  const checked = await call('/api/packing/check', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: added.data.id, checked: true },
+  })
+  assert.equal(checked.status, 200)
+
+  const removed = await call('/api/packing/remove', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: added.data.id },
+  })
+  assert.equal(removed.status, 200)
+  assert.ok(
+    !(await state('u1')).packing.some((item) => item.id === added.data.id),
+    'het item is uit de lijst',
+  )
+
+  const again = await call('/api/packing/remove', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: added.data.id },
+  })
+  assert.equal(again.status, 404, 'twee keer verwijderen is geen tweede verwijdering')
+
+  const restored = await call('/api/packing/restore', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: added.data.id },
+  })
+  assert.equal(restored.status, 200)
+  const terug = (await state('u1')).packing.find((item) => item.id === added.data.id)
+  assert.ok(terug, 'het item staat weer in de lijst')
+  assert.equal(terug.label, 'Testitem voor de paklijst')
+  assert.equal(terug.checked, 1, 'een eerdere afvinking blijft bewaard')
+
+  const visible = await call('/api/packing/restore', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: added.data.id },
+  })
+  assert.equal(visible.status, 404, 'alleen een verwijderd item kan terug')
+  const empty = await call('/api/packing/restore', { user: 'u1', method: 'POST', body: {} })
+  assert.equal(empty.status, 400)
+
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: added.data.id } })
+})
+
+test('een leeg, te lang of onbekend paklijstitem wordt geweigerd', async () => {
+  const empty = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: '   ', group: 'Vaak vergeten' },
+  })
+  assert.equal(empty.status, 400)
+
+  const group = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Iets', group: 'Bestaat niet' },
+  })
+  assert.equal(group.status, 400)
+
+  const long = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'x'.repeat(121), group: 'Vaak vergeten' },
+  })
+  assert.equal(long.status, 400)
+
+  const bron = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'll26-dosis', label: 'Iets', group: 'Vaak vergeten' },
+  })
+  assert.equal(bron.status, 400, 'alleen een eigen custom-id is toegestaan')
+})
+
+test('een nieuwe paklijstversie laat verwijderde en eigen items staan', async () => {
+  const db = await mf.getD1Database('DB')
+  const visible = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Blijft in de lijst', group: 'Vaak vergeten' },
+  })
+  const hidden = await call('/api/packing/add', {
+    user: 'u1',
+    method: 'POST',
+    body: { label: 'Eigen item weg', group: 'Vaak vergeten' },
+  })
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: hidden.data.id } })
+  const removed = await call('/api/packing/remove', {
+    user: 'u1',
+    method: 'POST',
+    body: { id: 'je-festivalticket' },
+  })
+  assert.equal(removed.status, 200)
+
+  // Een broncorrectie moet bij een nieuwe versie meekomen; een oude rij die
+  // niet meer in de bron staat verdwijnt.
+  await db.prepare("UPDATE packing SET label = 'Verouderd' WHERE id = 'reisplan'").run()
+  await db.prepare(
+    "INSERT OR IGNORE INTO packing (id, edition, group_label, label, sort, checked, custom) VALUES ('bron-verdwenen', '2027', 'Vaak vergeten', 'Oude bron', 999, 0, 0)",
+  ).run()
+  await db.prepare("UPDATE settings SET value = '2027-0' WHERE key = 'seed_packing_version'").run()
+
+  const after = await state('u1')
+  assert.ok(!after.packing.some((item) => item.id === 'je-festivalticket'), 'verwijderd blijft weg')
+  assert.ok(after.packing.some((item) => item.id === visible.data.id), 'eigen item blijft')
+  assert.ok(!after.packing.some((item) => item.id === hidden.data.id), 'verwijderd eigen item blijft weg')
+  assert.equal(after.packing.find((item) => item.id === 'reisplan').label, 'Reisplan', 'broncorrectie komt mee')
+
+  const rows = await db
+    .prepare('SELECT id, hidden, custom FROM packing WHERE id IN (?, ?, ?)')
+    .bind('je-festivalticket', hidden.data.id, visible.data.id)
+    .all()
+  const byId = new Map(rows.results.map((row) => [row.id, row]))
+  assert.equal(byId.get('je-festivalticket').hidden, 1, 'verwijderen is zacht, de rij blijft')
+  assert.equal(byId.get(hidden.data.id).hidden, 1, 'ook een eigen item wordt niet opgeruimd')
+  assert.equal(byId.get(visible.data.id).custom, 1)
+  assert.equal(await db.prepare("SELECT id FROM packing WHERE id = 'bron-verdwenen'").first(), null)
+  const version = await db.prepare("SELECT value FROM settings WHERE key = 'seed_packing_version'").first()
+  assert.equal(version.value, PACKING_VERSION)
+
+  await call('/api/packing/restore', { user: 'u1', method: 'POST', body: { id: 'je-festivalticket' } })
+  await call('/api/packing/remove', { user: 'u1', method: 'POST', body: { id: visible.data.id } })
 })

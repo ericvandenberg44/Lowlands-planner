@@ -292,6 +292,7 @@ main {
   flex-wrap: wrap;
 }
 
+
 .tag {
   display: inline-flex;
   align-items: center;
@@ -488,11 +489,12 @@ main {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 8px 4px;
+  padding: 7px 2px;
   border-radius: 12px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 600;
+  line-height: 1.15;
 }
 
 /* Actief tabblad licht op in zijn eigen kleur. De eerste regel is de terugval
@@ -504,7 +506,7 @@ main {
 }
 
 .nav .ico {
-  font-size: 20px;
+  font-size: 17px;
   line-height: 1;
   color: var(--tab);
 }
@@ -532,8 +534,22 @@ main {
   --tab: var(--blue);
 }
 
+.nav button[data-tab='paklijst'] {
+  --tab: #5eead4;
+}
+
 .nav button[data-tab='instellingen'] {
   --tab: #b79bfa;
+}
+
+/* Op een smalle telefoon (320 px) houden de zeven tabs samen ruimte over:
+   minder tussenruimte, dezelfde 10px-letters. */
+@media (max-width: 340px) {
+  .nav {
+    gap: 2px;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
 }
 
 /* -------------------------------- sheet ---------------------------------- */
@@ -766,6 +782,11 @@ textarea.field {
 
 .toast {
   position: fixed;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
   left: 50%;
   bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 16px);
   transform: translateX(-50%) translateY(20px);
@@ -786,6 +807,173 @@ textarea.field {
 .toast.show {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+.toast.show.undo {
+  border-radius: 14px;
+  pointer-events: auto;
+}
+
+.toast-action {
+  min-height: 40px;
+  margin: -6px 0;
+  padding: 10px 4px;
+  border: 0;
+  background: none;
+  color: #0b0b10;
+  font: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ------------------------------- wensen ----------------------------------- */
+
+.wish-list li {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+/* De compacte lijst: alleen naam en genre, met de naam van wie de wens deed als
+   kop erboven. Zo kost een wens één regel in plaats van een blok. */
+.wish-list.compact li {
+  padding: 6px 0;
+}
+
+.wish-person + .wish-person {
+  margin-top: 10px;
+}
+
+.wish-person-name {
+  margin: 12px 0 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.wish-genre-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.wish-genre-inline {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.wish-name {
+  font-weight: 700;
+}
+
+.wish-who {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wish-facts {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.wish-search {
+  font-size: 12px;
+  color: var(--pink);
+}
+
+.wish-remove {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wish-remove:hover {
+  color: var(--text);
+  border-color: var(--pink);
+}
+
+.wish-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.wish-add .field {
+  flex: 1 1 150px;
+}
+
+/* De genrelijst hoort bij de wens, maar past op een telefoon niet naast het
+   invoerveld en de knop: hij krijgt een eigen regel. */
+.wish-add #wish-genre {
+  flex: 1 1 100%;
+}
+
+.wish-genre {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  font-size: 13px;
+}
+
+.wish-add .btn {
+  flex: 0 0 auto;
+}
+
+.taste-line {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.taste-list li {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.taste-why {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Een bevestiging in het nieuws is goed nieuws: groen in plaats van roze. */
+.change-banner.wish-bevestigd {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #dcfce7;
+}
+
+.change-banner.wish-bevestigd .chev {
+  color: #4ade80;
+}
+
+.change-banner.wish-gerucht {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fef3c7;
+}
+
+.change-banner.wish-gerucht .chev {
+  color: #fbbf24;
+}
+
+@media print {
+  .wish-add,
+  .wish-remove,
+  .wish-search {
+    display: none;
+  }
 }
 
 /* ------------------------------ nieuws ----------------------------------- */
@@ -1804,16 +1992,6 @@ a {
   margin: 0;
 }
 
-.nav button {
-  font-size: 9.5px;
-  padding: 7px 2px;
-  line-height: 1.15;
-}
-
-.nav button .ico {
-  font-size: 17px;
-}
-
 .live-card .label {
   margin-top: 0;
 }
@@ -2576,7 +2754,8 @@ textarea.notitie {
 /* Een kandidaat verbergen: de rij blijft, de knop staat ernaast en de verborgen
    namen hebben een eigen, rustiger regel onderaan de lijst. */
 .candidate-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 8px;
 }
@@ -2588,6 +2767,44 @@ textarea.notitie {
   flex: none;
   font-size: 12px;
   padding: 6px 10px;
+}
+/* De bron onder de rij: de kop van het artikel of de titel van het topic, waar
+   het gerucht vandaan komt, van wanneer die bron is en wat er letterlijk staat. */
+.candidate-source {
+  grid-column: 1 / -1;
+  margin: -2px 0 10px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.candidate-source p {
+  margin: 0;
+}
+.candidate-source p.candidate-quote {
+  margin-top: 2px;
+  font-style: italic;
+  opacity: 0.9;
+}
+/* Dezelfde bron als eigen blok in het detailpaneel van de artiest, zodat je hem
+   ook buiten de geruchtenlijst kunt nalezen. */
+.sheet-source {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--ll-yellow);
+  background: var(--bg-2);
+  border-radius: 10px;
+}
+.sheet-source .label {
+  margin-top: 0;
+}
+.sheet-source .candidate-source {
+  margin: 4px 0 0;
+  grid-column: auto;
+  font-size: 13px;
+  opacity: 1;
+}
+.sheet-source a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .hidden-candidate {
   justify-content: space-between;
@@ -2601,24 +2818,8 @@ textarea.notitie {
 }
 
 /* Paklijst: één regel per item, afgevinkt doorgestreept en met een vinkje. */
-.packing-list {
-  margin-top: 8px;
-}
-.packing-list > summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding: 4px 0;
-}
-.packing-group {
+.packing-group + .packing-group {
   margin-top: 12px;
-}
-.packing-group > b {
-  display: block;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  opacity: 0.7;
-  margin-bottom: 4px;
 }
 .packing-item {
   display: flex;
@@ -2641,6 +2842,9 @@ textarea.notitie {
   flex: 0 0 20px;
   text-align: center;
 }
+.packing-label {
+  min-width: 0;
+}
 .packing-item.done .packing-label {
   text-decoration: line-through;
   opacity: 0.6;
@@ -2648,6 +2852,232 @@ textarea.notitie {
 .packing-by {
   margin-left: auto;
   font-size: 11px;
+}
+
+/* Een item voor allebei heeft twee kleine vinkjes; de rest houdt één vakje. */
+.packing-checks {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+.packing-check {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.packing-check.on {
+  border-color: var(--ll-yellow);
+  background: var(--ll-yellow);
+  color: #151a22;
+}
+.packing-item.packing-both {
+  cursor: default;
+}
+.packing-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+}
+.packing-tag {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+/* Toevoegen en verwijderen: het formulier staat boven de lijst, de
+   verwijderknoppen verschijnen pas in de verwijderstand. */
+.packing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.packing-actions .btn {
+  flex: 1 1 auto;
+}
+.packing-add .field {
+  margin-bottom: 4px;
+}
+.packing-add-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.packing-add-actions .btn {
+  flex: 1;
+}
+.packing-search {
+  margin: 0 0 8px;
+}
+.packing-search .field {
+  margin: 0;
+}
+.packing-filters {
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+.packing-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0 10px 10px;
+  align-items: end;
+}
+.packing-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11px;
+  opacity: 0.9;
+}
+.packing-tool .field {
+  margin: 0;
+}
+.packing-tools .packing-buy {
+  justify-self: start;
+}
+.packing-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.packing-row .packing-item {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.packing-remove {
+  flex: 0 0 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.packing-remove:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Het tabblad Paklijst: de voortgang bovenaan, daaronder één kaart met de groepen. */
+.packing-progress {
+  height: 8px;
+  margin: 10px 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.packing-progress span {
+  display: block;
+  height: 100%;
+  background: var(--ll-gradient);
+}
+.packing-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.packing-head:hover {
+  background: rgba(21, 26, 34, 0.06);
+}
+.packing-head b {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+.packing-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: -2px 0 8px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+/* Naam en notitie staan onder elkaar; alleen de naam wordt doorgestreept. */
+.packing-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.packing-note {
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.75;
+}
+
+/* Een eigen item aanpassen: naam, groep en notitie in de bewerkstand. */
+.packing-item-edit {
+  display: grid;
+  gap: 4px;
+  padding: 0 10px 10px;
+}
+.packing-item-edit .packing-add-actions {
+  margin-top: 6px;
+}
+.packing-tools .packing-edit-open {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+/* De prullenbak onderaan: wat weg is, is niet weg. */
+.packing-trash {
+  margin-top: 12px;
+}
+.packing-trash-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.packing-trash-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.packing-trash-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.packing-trash-row .packing-text {
+  flex: 1;
 }
 
 /* Een bron die niet antwoordde staat met naam en reden in de bronregel. */

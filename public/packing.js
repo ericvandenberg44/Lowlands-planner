@@ -10,7 +10,7 @@ export const PACKING_SOURCE = {
   url: 'https://festileaks.com/de-festival-paklijst/',
 }
 
-export const PACKING_VERSION = '2027-1'
+export const PACKING_VERSION = '2027-4'
 
 export const PACKING = [
   {
@@ -143,6 +143,30 @@ export const PACKING = [
       'Peper en zout',
       'Eten dat je koud kan eten: broodjes, (houdbaar) beleg, kaasuibollen, krentenbollen, fruit, notenrepen',
       'Snacks: chips, nootjes snoep, kauwgom, koekjes',
+    ],
+  },
+  {
+    // Deze groep staat niet in de lijst van Festileaks: het is de aanvulling
+    // van de planner met dingen die op het terrein vaak ontbreken.
+    group: 'Vaak vergeten',
+    items: [
+      'Kopie van je paspoort of ID (papier of in je mail)',
+      'Reserveringsbevestiging van camping of parkeren',
+      'Ov-chipkaart of treinticket',
+      'Noodnummers op papier (thuis, camping, EHBO)',
+      'Waterdichte hoes of zipzak voor je telefoon',
+      'Lippenbalsem met zonbescherming',
+      'Handdesinfectie',
+      'Herbruikbare waterfles of drinkbeker',
+      'Wijnopener en blikopener',
+      'Aansteker of lucifers',
+      'Boterhamzakjes of aluminiumfolie',
+      'Keukenpapier',
+      'Slaapmasker',
+      'Tent reparatieset en extra scheerlijnen',
+      'Hangslot voor je tent',
+      'Naamlabel of tape voor je spullen',
+      'Extra batterijen',
     ],
   },
 ]

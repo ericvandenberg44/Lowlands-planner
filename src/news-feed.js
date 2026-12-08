@@ -74,7 +74,8 @@ export const SOURCES = [
 // uit het logboek van de laatste verversing. Zo staat een bron die erbij komt of
 // weggaat er meteen goed, en blijft alleen de reden hangen aan de naam die hem
 // veroorzaakte. Een logboek van vroeger (met found en official erin) leest nog
-// gewoon; die velden doen niet meer mee.
+// gewoon; die velden doen niet meer mee. De staat noemt per bron alleen de naam
+// en eventueel de reden: de regel toont nergens meer of een bron officieel is.
 export function sourceLine(sources, rawLog) {
   let log = null
   try {
@@ -94,7 +95,6 @@ export function sourceLine(sources, rawLog) {
     at,
     sources: (sources || []).map((source) => ({
       name: source.name,
-      official: Boolean(source.official),
       ...(errors[source.name] ? { error: errors[source.name] } : {}),
     })),
   }
@@ -230,32 +230,44 @@ export function lowlandsItems(xml, limit = 12) {
     .slice(0, limit)
 }
 
-// "6 dagen geleden" van de officiële updates omzetten naar een echte datum, met
-// de dag van ophalen als ijkpunt. Onbekende tekst levert niets op: liever geen
-// datum dan een verzonnen datum.
+// "21 uur geleden" of "6 dagen geleden" van de officiële updates omzetten naar
+// een echte datum, met het moment van ophalen als ijkpunt. Uren tellen mee: de
+// site zegt bij een verse update vaak "21 uur geleden", en zo'n kaart mag niet
+// verdwijnen alleen omdat er geen dagen staat. Onbekende tekst levert niets op:
+// liever geen datum dan een verzonnen datum.
 export function relativeDate(text, today) {
   const label = String(text || '').toLowerCase()
-  const stamp = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(today || ''))
+  const stamp = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(String(today || ''))
   if (!stamp) return ''
-  let days = null
-  if (/\bvandaag\b/.test(label)) days = 0
-  else if (/\bgisteren\b/.test(label)) days = 1
-  else if (/\beergisteren\b/.test(label)) days = 2
+  // Zonder tijd op de dag zelf rekenen we vanaf 12:00 UTC. Zo is "21 uur
+  // geleden" op een datum van vandaag eenduidig de vorige dag.
+  const at = Date.UTC(
+    Number(stamp[1]),
+    Number(stamp[2]) - 1,
+    Number(stamp[3]),
+    stamp[4] === undefined ? 12 : Number(stamp[4]),
+    stamp[5] === undefined ? 0 : Number(stamp[5]),
+    stamp[6] === undefined ? 0 : Number(stamp[6]),
+  )
+  let ago = null
+  if (/\bvandaag\b/.test(label)) ago = 0
+  else if (/\bgisteren\b/.test(label)) ago = 24 * 3600000
+  else if (/\beergisteren\b/.test(label)) ago = 2 * 24 * 3600000
   else {
-    const match = /(\d+)\s*(dag|dagen|week|weken|maand|maanden|jaar)/.exec(label)
+    const match = /(\d+)\s*(minuut|minuten|uur|uren|dag|dagen|week|weken|maand|maanden|jaar|jaren)/.exec(label)
     if (match) {
       const n = Number(match[1])
       const unit = match[2]
-      if (unit === 'dag' || unit === 'dagen') days = n
-      else if (unit === 'week' || unit === 'weken') days = n * 7
-      else if (unit === 'maand' || unit === 'maanden') days = n * 30
-      else days = n * 365
+      if (unit === 'minuut' || unit === 'minuten') ago = n * 60000
+      else if (unit === 'uur' || unit === 'uren') ago = n * 3600000
+      else if (unit === 'dag' || unit === 'dagen') ago = n * 86400000
+      else if (unit === 'week' || unit === 'weken') ago = n * 7 * 86400000
+      else if (unit === 'maand' || unit === 'maanden') ago = n * 30 * 86400000
+      else ago = n * 365 * 86400000
     }
   }
-  if (days === null || days > 3650) return ''
-  const at = new Date(`${stamp[1]}-${stamp[2]}-${stamp[3]}T12:00:00Z`)
-  at.setUTCDate(at.getUTCDate() - days)
-  return at.toISOString().slice(0, 10)
+  if (ago === null || ago > 3650 * 86400000) return ''
+  return new Date(at - ago).toISOString().slice(0, 10)
 }
 
 // De officiële updates-pagina is HTML: elk bericht is een <a class="article-item">
@@ -294,7 +306,9 @@ export function updateCards(html) {
     if (end === -1) continue
     const block = String(html).slice(start, end)
     const title = plainText((/<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(block) || [])[1])
-    const intro = plainText((/<div class="rich-text[^"]*">([\s\S]*?)<\/div>/i.exec(block) || [])[1])
+    // De site zet naast de class ook eigen data-attributen op de inleiding
+    // (`data-v-…`), dus die mogen tussen de class en de `>` staan.
+    const intro = plainText((/<div class="rich-text[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block) || [])[1])
     const age = plainText((/article-item__tag[^>]*>\s*<span[^>]*>([\s\S]*?)<\/span>/i.exec(block) || [])[1])
     if (!title) continue
     // De hrefs ín de kaart onthouden we: daar staat soms de directe link naar de
@@ -373,7 +387,14 @@ export function ticketSaleNews(item, { official = false, currentYear = TICKET_ED
   if (aboutPastEdition(item, currentYear)) return false
   if (upcomingYearMentioned(text, currentYear)) return true
   const stamp = /^(\d{4})-(\d{2})-/.exec(String(item.publishedAt || ''))
-  return Boolean(stamp) && Number(stamp[1]) === currentYear && Number(stamp[2]) <= 7
+  if (!stamp) return false
+  const year = Number(stamp[1])
+  const month = Number(stamp[2])
+  // De verkoop voor een editie valt in het editiejaar (meestal februari), maar
+  // Lowlands kan de kaarten ook al in december van het jaar daarvoor verkopen.
+  // Een bericht uit die maanden hoort er dus bij, ook zonder jaartal in de kop.
+  if (year === currentYear && month <= 8) return true
+  return year === currentYear - 1 && month >= 9
 }
 
 // De concertenlijst van Ticketmaster, als berichten. Eén functie doet het hele
@@ -538,11 +559,12 @@ function saleLimit(text) {
 
 // De feiten uit een verkoopbericht: alleen een datum die er echt staat
 // ("zaterdag 6 februari 2027", "06-02-2027") én die bij de verkoopwoorden in
-// de buurt staat. Zonder jaartal geldt het editiejaar — de verkoop voor een
-// editie ligt altijd in of vlak voor dat jaar. Een onmogelijke datum (31
-// februari) levert niets op, en de tijd alleen als hij bij de datum staat
-// ("om 11:00", "11.00 uur", "11 uur"). Prijs en maximum komen uit dezelfde
-// stap en alleen als ze er staan; ontbreken ze, dan staat de sleutel er niet.
+// de buurt staat. Zonder jaartal geldt het editiejaar, behalve bij een datum in
+// september–december: die hoort bij het jaar vóór de editie, want Lowlands kan
+// de kaarten al in december verkopen. Een onmogelijke datum (31 februari)
+// levert niets op, en de tijd alleen als hij bij de datum staat ("om 11:00",
+// "11.00 uur", "11 uur"). Prijs en maximum komen uit dezelfde stap en alleen
+// als ze er staan; ontbreken ze, dan staat de sleutel er niet.
 export function saleFactsFromText(text, editionYear = TICKET_EDITION_YEAR) {
   const value = String(text || '')
   let pick = null
@@ -550,7 +572,12 @@ export function saleFactsFromText(text, editionYear = TICKET_EDITION_YEAR) {
     if (RANGE_BEFORE.test(value.slice(Math.max(0, candidate.index - 12), candidate.index))) continue
     const gap = saleGap(value, candidate)
     if (gap > SALE_REACH) continue
-    const year = candidate.year === null ? Number(editionYear) : candidate.year
+    const year =
+      candidate.year === null
+        ? candidate.month >= 9
+          ? Number(editionYear) - 1
+          : Number(editionYear)
+        : candidate.year
     if (!Number.isInteger(year) || year < 2019 || year > 2100) continue
     const stamp = new Date(Date.UTC(year, candidate.month - 1, candidate.day))
     if (stamp.getUTCFullYear() !== year || stamp.getUTCMonth() !== candidate.month - 1 || stamp.getUTCDate() !== candidate.day) continue
